@@ -579,3 +579,11 @@ This file records the decisions of the user, with the reason and the history of 
 - Rationale: While a call runs, the root user of the host, and other processes of the remote user, can use a forwarded agent. A host that a team shares makes this a risk for each member, and public dependencies need no key.
 - Consequences/constraints: A project with private git dependencies sets the variable.
 - Owning architecture section: [Agent forwarding](transport.md#agent-forwarding)
+
+**D-065 - A command in the namespace can mount**
+- Status: Accepted
+- Decision: The command of the namespace path method runs in a user namespace that maps the remote user, with a mount namespace of its own and `CAP_SYS_ADMIN` as its only capability, inherited by its child processes.
+- Alternatives considered: No namespace for tests: the paths of the tests would differ from local ones. All capabilities: with `CAP_DAC_OVERRIDE`, a test that expects a permission error passes the check of the kernel.
+- Rationale: The mount namespace of the setup belongs to the outer user namespace, so after the return to the remote user, `fusermount3` failed with `Operation not permitted`, also when it is setuid: root has no mapping there.
+- Consequences/constraints: The command differs from a local one: it has `CAP_SYS_ADMIN` in its namespaces, and its mounts are visible only inside the call and end with it. A host where `setpriv` fails in the namespace gets the direct method.
+- Owning architecture section: [Same paths](target-sync.md#same-paths)

@@ -161,6 +161,11 @@ fi
                 mkdir = real_tool("mkdir"),
             ),
         );
+        // Sets no capability: it runs the command after its options.
+        executable(
+            &bin.join("setpriv"),
+            "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+        );
         for tool in ["umount", "pivot_root"] {
             executable(
                 &bin.join(tool),
@@ -421,7 +426,9 @@ fn assert_creations_in_own_mounts(log: &[String]) -> Vec<Mount<'_>> {
     let mut mounts: Vec<Mount<'_>> = Vec::new();
     let mut created = 0;
     for line in log {
-        if line.starts_with("unshare ") && line.contains(" --mount") {
+        // The setup runs in the namespace that maps root. The command's later
+        // `unshare --mount` copies those mounts, so it starts no new list.
+        if line.starts_with("unshare ") && line.contains(" --map-root-user") {
             mounts.clear();
         } else if let Some(args) = line.strip_prefix("mount ") {
             mounts.push(Mount::parse(args));
@@ -846,4 +853,56 @@ fn the_report_maps_the_target_folder_of_the_namespace_to_the_remote_work_tree() 
         report.profiles(),
         [ProfileDir::parse("debug").expect("profile")]
     );
+}
+
+/// FUSE mounts need `CAP_SYS_ADMIN` in the user namespace that owns the
+/// mount namespace, which the plain return to the remote user loses: mounts
+/// of `fusermount3` then fail with `EPERM` (D-065). This test uses the real
+/// namespaces of the host, and does nothing where the host refuses them.
+#[test]
+fn a_command_in_the_namespace_can_mount_and_is_still_the_remote_user() {
+    let allowed = Command::new("unshare")
+        .args(["--map-root-user", "--mount", "true"])
+        .status()
+        .is_ok_and(|status| status.success());
+    let uid = Command::new("id")
+        .arg("-u")
+        .output()
+        .expect("id runs")
+        .stdout;
+    let uid = String::from_utf8(uid).expect("UTF-8");
+    // Root keeps every capability through `exec`, so it has no such limit.
+    if !allowed || uid.trim() == "0" {
+        eprintln!("skipped: this host refuses user namespaces, or the user is root");
+        return;
+    }
+    let host = Host::new();
+    for fake in [
+        "unshare",
+        "setpriv",
+        "mount",
+        "umount",
+        "pivot_root",
+        "mkdir",
+        "ln",
+        "touch",
+    ] {
+        fs::remove_file(host.path("bin").join(fake)).expect("remove fake");
+    }
+    let script = host.script(
+        &host.path("host/cargo"),
+        "id -u; grep -E '^Cap(Eff|Amb):' /proc/self/status; \
+         printf x >f; chmod 000 f; cat f 2>/dev/null || echo denied; rm -f f",
+    );
+
+    let (status, rest, exit) = host.run(&script);
+
+    assert_eq!(status, Status::Ready(Some(PathMethod::Namespace)));
+    // Only `CAP_SYS_ADMIN` (bit 21): with `CAP_DAC_OVERRIDE`, a test that
+    // expects a permission error would not get one.
+    assert_eq!(
+        rest,
+        format!("{uid}CapEff:\t0000000000200000\nCapAmb:\t0000000000200000\ndenied\n")
+    );
+    assert!(exit.success(), "{exit}");
 }

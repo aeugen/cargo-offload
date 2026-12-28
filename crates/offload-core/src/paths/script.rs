@@ -67,7 +67,9 @@ const MAP_USER_EXIT: u8 = 81;
 /// Mode `probe` stops after a test of the return to the remote user; mode
 /// `run` changes to the local work folder and runs the command as the
 /// remote user, with `exec` at each step, so the command keeps the process
-/// and the process group of the script's asynchronous list.
+/// and the process group of the script's asynchronous list. The command also
+/// gets a mount namespace that its user namespace owns, and `CAP_SYS_ADMIN`
+/// in it (D-065); the probe tries exactly that.
 const SETUP: &str = r#"deepest() {
   deepest=/
   rest=${1#/}
@@ -201,12 +203,18 @@ cd -- "$root"
 pivot_root . .
 umount -l .
 umount -l .cargo-offload-upper
+# The command gets a mount namespace of its own user namespace, with
+# CAP_SYS_ADMIN there and no other capability, so FUSE mounts work as they
+# do locally.
+mounting='--inh-caps=-all,+sys_admin --ambient-caps=-all,+sys_admin'
 if [ "$mode" = probe ]; then
-  unshare --user --map-user="$uid" --map-group="$gid" true || exit MAP_USER_EXIT
+  unshare --user --map-user="$uid" --map-group="$gid" --mount --keep-caps \
+    setpriv $mounting -- true || exit MAP_USER_EXIT
   exit 0
 fi
 cd -- "$dir"
-exec unshare --user --map-user="$uid" --map-group="$gid" "$@"
+exec unshare --user --map-user="$uid" --map-group="$gid" --mount --keep-caps \
+  setpriv $mounting -- "$@"
 "#;
 
 /// The local paths that the remote Cargo of one call sees (D-026), and the
