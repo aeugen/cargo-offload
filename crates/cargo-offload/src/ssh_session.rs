@@ -2,6 +2,7 @@
 //! "SSH session").
 
 use std::{
+    env,
     error::Error,
     fmt::{self, Display, Formatter},
     io,
@@ -17,6 +18,19 @@ use crate::{
     local_state::{LocalStateError, runtime_dir},
 };
 
+/// The variable that turns agent forwarding on (D-064).
+pub const FORWARD_AGENT_VARIABLE: &str = "CARGO_OFFLOAD_FORWARD_AGENT";
+
+/// Whether the user asked to forward the SSH agent to the host.
+pub fn forwards_agent() -> bool {
+    env::var(FORWARD_AGENT_VARIABLE).is_ok_and(|value| opts_in(&value))
+}
+
+/// Any other value than these leaves the agent on this machine.
+fn opts_in(value: &str) -> bool {
+    matches!(value, "1" | "true" | "yes")
+}
+
 /// A host with a running master connection.
 #[derive(Debug)]
 pub struct SshSession {
@@ -28,16 +42,18 @@ impl SshSession {
     /// Prepares the control socket folder of this user and starts the
     /// master connection when none runs.
     ///
-    /// The master opens with `ForwardAgent=yes` before any other call,
-    /// because a master that a call with `ForwardAgent=no` opened never
-    /// forwards the agent (`docs/transport.md`, section "Agent
-    /// forwarding").
+    /// The connection forwards the agent only when
+    /// [`forwards_agent`] says so (D-064). Its master then opens with
+    /// `ForwardAgent=yes` before any other call, because a master that a
+    /// call with `ForwardAgent=no` opened never forwards the agent
+    /// (`docs/transport.md`, section "Agent forwarding").
     pub fn open(host: Host) -> Result<Self, SessionError> {
         let (_, control_dir) = runtime_dir().map_err(SessionError::LocalState)?;
-        let session = Self {
-            host,
-            options: SshOptions::new(control_dir),
-        };
+        let mut options = SshOptions::new(control_dir);
+        if forwards_agent() {
+            options = options.forwarding_agent();
+        }
+        let session = Self { host, options };
         if !session.master_runs()? {
             session.open_master()?;
         }
@@ -159,6 +175,21 @@ impl Error for SessionError {
             Self::LocalState(error) => error.source(),
             Self::Spawn(error) => Some(error),
             Self::OpenMaster(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opts_in;
+
+    #[test]
+    fn only_a_clear_yes_forwards_the_agent() {
+        for value in ["1", "true", "yes"] {
+            assert!(opts_in(value), "{value}");
+        }
+        for value in ["", "0", "false", "no", "off", "maybe"] {
+            assert!(!opts_in(value), "{value}");
         }
     }
 }

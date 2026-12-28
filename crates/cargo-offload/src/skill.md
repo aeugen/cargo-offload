@@ -86,7 +86,7 @@ For a synced command, the profile folders of the remote target (`debug/`, `relea
 
 - No host: pass `--host <HOST>` or set `CARGO_OFFLOAD_HOST`.
 - Exit code 255 or "cannot open the SSH connection": run `ssh <HOST> true` in a terminal. A security key (YubiKey) or a smartcard can need a touch or a PIN, which needs a terminal; an agent that refuses the key shows `agent refused operation`. Unlock or touch the key, or load the key with `ssh-add`, then repeat.
-- Private git dependencies fail on the host: the login shell of the host can replace the forwarded agent (`SSH_AUTH_SOCK`). `cargo offload doctor` says so; keep the forwarded `SSH_AUTH_SOCK` in the start-up files of that shell.
+- Private git dependencies fail on the host: set `CARGO_OFFLOAD_FORWARD_AGENT=1`, because the agent is not forwarded by default. With it, the login shell of the host can replace the forwarded agent (`SSH_AUTH_SOCK`). `cargo offload doctor` says so; keep the forwarded `SSH_AUTH_SOCK` in the start-up files of that shell.
 - "has no rustup" in plain mode: the tool asks `[y/N]` before it installs rustup on the host, and the question needs a terminal. Without one it stops with 1. Run one call in a terminal and answer `y`, or install rustup on the host.
 - `run` stops because the loader of the program is missing (plain mode on a NixOS client): enable `programs.nix-ld`, or give the project a flake.
 - Local Cargo rebuilds after a sync and the tool printed that a variable differs (for example `CPATH`, `LIBRARY_PATH`, `PKG_CONFIG_PATH`, `OPENSSL_*`): a build script tracks that variable, and its value differs between the host and this shell. Give it the same value on both, or remove it from the global shell environment. The tool names the variable, never its value.

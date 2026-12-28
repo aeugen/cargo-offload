@@ -88,7 +88,7 @@ This file records the decisions of the user, with the reason and the history of 
 - Owning architecture section: [Source sync](sync.md)
 
 **D-010 - Forward the SSH agent for build dependencies**
-- Status: Accepted
+- Status: Superseded by D-064
 - Decision: The call that runs Cargo forwards the local SSH agent, so that remote Cargo can fetch private git dependencies.
 - Alternatives considered: Never forward the agent.
 - Rationale: User: "ssh agent forward should be fine as well for build deps".
@@ -571,3 +571,11 @@ This file records the decisions of the user, with the reason and the history of 
 - Rationale: `sccache` 0.21 puts every `CARGO_*` variable of a compile except `CARGO_MAKEFLAGS`, `CARGO_BUILD_*`, `CARGO_REGISTRIES_*`, `CARGO_TARGET_DIR`, and `CARGO_ENCODED_RUSTFLAGS` into the key (`src/compiler/rust.rs`, `generate_hash_key`), so the client and the host shared no entry. Measured: each of `CARGO_HOME`, `CARGO_TERM_COLOR`, and `CARGO_TERM_PROGRESS_WIDTH` alone turns a hit into a miss. The color setting changes no rustc argument: Cargo always asks for colored diagnostics.
 - Consequences/constraints: `RUSTC_WRAPPER` differs between the two machines, so a build script that tracks it makes local Cargo run it again. The script needs bash, because `sh` can drop variables such as `CARGO_BIN_EXE_a-b`. The script stays under `~/.cache/cargo-offload/rustc-env/` on the host.
 - Owning architecture section: [Compiler cache](environment.md#compiler-cache)
+
+**D-064 - Forward the SSH agent only on request**
+- Status: Accepted
+- Decision: No call forwards the SSH agent unless `CARGO_OFFLOAD_FORWARD_AGENT` is `1`, `true`, or `yes`. A forwarding client uses a master connection of its own.
+- Alternatives considered: Forward by default (D-010).
+- Rationale: While a call runs, the root user of the host, and other processes of the remote user, can use a forwarded agent. A host that a team shares makes this a risk for each member, and public dependencies need no key.
+- Consequences/constraints: A project with private git dependencies sets the variable.
+- Owning architecture section: [Agent forwarding](transport.md#agent-forwarding)

@@ -14,7 +14,7 @@ use offload_core::{
 };
 
 use super::report::Check;
-use crate::{cli::Host, nix::NixSystem};
+use crate::{cli::Host, nix::NixSystem, ssh_session::FORWARD_AGENT_VARIABLE};
 
 /// The oldest rsync that takes `--modify-window=-1`, which the receiving
 /// side of the target sync needs: the local side (`docs/target-sync.md`).
@@ -46,8 +46,10 @@ impl LocalTool {
 pub struct LocalFacts {
     pub system: NixSystem,
     pub tools: Vec<(LocalTool, ToolState)>,
-    /// The local agent, which the SSH call forwards.
+    /// The local agent.
     pub agent: AgentKeys,
+    /// Whether the SSH call forwards the agent (D-064).
+    pub forwards_agent: bool,
     pub project: Project,
 }
 
@@ -170,7 +172,17 @@ pub fn remote_checks(
     );
     checks.push(method_check(host, facts.method, mirrors_rustup));
     checks.push(disk_check(host, facts.disk));
-    checks.push(agent_check(host, &local.agent, &facts.agent));
+    checks.push(if local.forwards_agent {
+        agent_check(host, &local.agent, &facts.agent)
+    } else {
+        Check::info(
+            "agent",
+            format!(
+                "agent forwarding is off; set {FORWARD_AGENT_VARIABLE}=1 for private git \
+                 dependencies that need the keys of this machine"
+            ),
+        )
+    });
     match &local.project {
         Project::Nix { mbx, .. } => checks.push(mbx_check(host, facts.method, *mbx)),
         Project::Plain { .. } if remote.as_ref() == Some(&local.system) => {

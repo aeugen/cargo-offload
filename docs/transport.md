@@ -13,7 +13,7 @@ The tool owns one multiplexed connection for each host:
 | `ControlPersist` | 60 minutes (D-013) |
 | `ConnectTimeout` | 30 s (D-029) |
 | `ServerAliveInterval`, `ServerAliveCountMax` | 15 s, 4 (D-028) |
-| `ForwardAgent` | `yes` on the master only. See [Agent forwarding](#agent-forwarding). |
+| `ForwardAgent` | `no`; `yes` on the master only when the client opted in. See [Agent forwarding](#agent-forwarding). |
 
 Every `ssh` call ends its options with `--` before the host, and the client rejects a host that is empty or starts with `-` (D-030).
 
@@ -281,7 +281,9 @@ macOS was not tested. The mechanism uses only POSIX `sh`, POSIX `kill`, and the 
 
 ## Agent forwarding
 
-The Cargo call forwards the local SSH agent (`-A`), so that remote Cargo can fetch private git dependencies (D-010). The artifact transfer and `nix copy` do not forward the agent.
+By default no call forwards the local SSH agent, also when the SSH configuration of the user asks for it (D-064): the root user of the host can use a forwarded agent while a call runs.
+
+With `CARGO_OFFLOAD_FORWARD_AGENT=1`, the Cargo call forwards the agent (`-A`), so that remote Cargo can fetch private git dependencies (D-010). The artifact transfer and `nix copy` do not forward the agent. An opted-in client names its control socket `a%C`, so a master without forwarding never serves it.
 
 On a multiplexed connection, the master decides if a session can forward the agent:
 

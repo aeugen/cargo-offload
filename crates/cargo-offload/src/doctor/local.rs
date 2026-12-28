@@ -18,6 +18,7 @@ use crate::{
     cargo_command::{LocalTarget, TargetCreation, local_rustup_home},
     local_state::{load_or_create_client_id, state_dir},
     nix::{EnvMode, FLAKE_VARIABLE, FlakeRef, NixSystem},
+    ssh_session::forwards_agent,
     sync::snapshot::Repository,
 };
 
@@ -79,6 +80,7 @@ pub fn gather(current_dir: &Path) -> (LocalFacts, Option<PathBuf>) {
         system: NixSystem::local(),
         tools,
         agent: local_agent(),
+        forwards_agent: forwards_agent(),
         project,
     };
     (
@@ -110,7 +112,7 @@ fn tool_state(program: &str, arg: &str) -> ToolState {
     }
 }
 
-/// The local agent, which the Cargo call forwards.
+/// The local agent, which the Cargo call can forward.
 fn local_agent() -> AgentKeys {
     match Command::new("ssh-add")
         .arg("-l")

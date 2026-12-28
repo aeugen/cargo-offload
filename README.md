@@ -196,6 +196,8 @@ Start with `cargo offload --host <host> doctor` and fix its errors first.
 
 ### Private git dependencies cannot use the local SSH keys
 
+The tool forwards no SSH agent by default. Set `CARGO_OFFLOAD_FORWARD_AGENT=1` for the dependencies that need your keys; the root user of the host can then use your agent while a call runs.
+
 A login shell on the host can replace the forwarded `SSH_AUTH_SOCK`. This happens with start-up files of a fish login shell that start or select another agent. Remote Cargo then sees the agent of the host instead of the forwarded agent. `doctor` compares the key fingerprints and warns when they differ or when remote Cargo sees no keys.
 
 Keep the `SSH_AUTH_SOCK` of the SSH session in the start-up files of the login shell on the host. Do not replace it with the socket of a host agent.

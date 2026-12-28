@@ -47,6 +47,7 @@ fn local(project: Project) -> LocalFacts {
             ),
         ],
         agent: keys(&["SHA256:a"]),
+        forwards_agent: true,
         project,
     }
 }
@@ -233,4 +234,19 @@ fn mbx_without_the_namespace_needs_a_managed_target() {
     assert_eq!(find(&checks, "path method").mark, Mark::Warning);
     assert_eq!(find(&checks, "remote free space").mark, Mark::Warning);
     assert_eq!(exit_code(&checks), 0);
+}
+
+#[test]
+fn without_forwarding_the_agent_line_says_how_to_turn_it_on() {
+    let mut local = local(Project::Outside);
+    local.forwards_agent = false;
+    let mut facts = facts();
+    facts.agent = AgentKeys::NoAgent;
+    let checks = remote_checks(&host(), &local, &facts, |_| true);
+    let agent = find(&checks, "agent");
+    assert_eq!(agent.mark, Mark::Info);
+    assert!(
+        agent.finding.contains("CARGO_OFFLOAD_FORWARD_AGENT=1"),
+        "{agent}"
+    );
 }

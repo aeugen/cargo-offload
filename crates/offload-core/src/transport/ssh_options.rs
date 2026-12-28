@@ -1,9 +1,10 @@
 //! Options of every `ssh` call.
 //!
 //! See `docs/transport.md`, sections "SSH session" and "Agent forwarding".
-//! All calls to one host share one multiplexed connection. The master
-//! decides whether a session may forward the agent, so the client opens it
-//! with `ForwardAgent=yes` and each call kind then asks for what it needs.
+//! All calls to one host share one multiplexed connection. No call forwards
+//! the agent unless the client opted in (D-064). The master decides whether
+//! a session may forward it, so an opted-in client opens a master of its own
+//! with `ForwardAgent=yes`, and each call kind then asks for what it needs.
 
 use std::{
     error::Error,
@@ -59,8 +60,8 @@ impl ControlDir {
     /// The `ControlPath` value: one socket for each connection hash `%C`.
     /// `ssh` expands `%` tokens in the value, so a `%` of the folder is
     /// doubled.
-    fn control_path(&self) -> String {
-        format!("{}/%C", self.0.replace('%', "%%"))
+    fn control_path(&self, prefix: &str) -> String {
+        format!("{}/{prefix}%C", self.0.replace('%', "%%"))
     }
 }
 
@@ -113,14 +114,14 @@ impl Error for ControlDirError {}
 /// The kinds of `ssh` call. Each kind sets its agent forwarding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SshCall {
-    /// The call that runs the remote script and Cargo. It forwards the
-    /// agent (`-A`, D-010) and asks for no TTY, because standard input
-    /// carries the binary pack.
+    /// The call that runs the remote script and Cargo. It asks for no TTY,
+    /// because standard input carries the binary pack, and forwards the
+    /// agent (`-A`, D-010) only when the client opted in.
     Cargo,
     /// Artifact transfer and `nix copy`: no agent forwarding.
     Transfer,
-    /// Opens the shared connection in the background (`-fN`) with
-    /// `ForwardAgent=yes`, so that later Cargo calls can forward the agent.
+    /// Opens the shared connection in the background (`-fN`), with
+    /// `ForwardAgent=yes` when the client opted in.
     OpenMaster,
     /// Asks the local master whether it runs (`-O check`). It does not
     /// contact the remote host.
@@ -137,19 +138,32 @@ pub enum SshCall {
 /// let dir = ControlDir::new(Path::new("/run/user/1000/cargo-offload"))?;
 /// let args = SshOptions::new(dir).args(SshCall::Cargo, "build-box");
 /// assert_eq!(args[args.len() - 2..], ["--", "build-box"]);
-/// assert!(args.contains(&"-A".to_owned()));
+/// assert!(args.contains(&"ForwardAgent=no".to_owned()));
 /// # Ok::<(), offload_core::ControlDirError>(())
 /// ```
 #[derive(Clone, Debug)]
 pub struct SshOptions {
     control_dir: ControlDir,
+    forward_agent: bool,
 }
 
 impl SshOptions {
-    /// Options with the control sockets in `control_dir`.
+    /// Options with the control sockets in `control_dir`, without agent
+    /// forwarding.
     #[must_use]
     pub const fn new(control_dir: ControlDir) -> Self {
-        Self { control_dir }
+        Self {
+            control_dir,
+            forward_agent: false,
+        }
+    }
+
+    /// The same options for a client that forwards its agent to the Cargo
+    /// call (D-010, D-064).
+    #[must_use]
+    pub fn forwarding_agent(mut self) -> Self {
+        self.forward_agent = true;
+        self
     }
 
     /// The arguments of `ssh` for one call, up to and including the host.
@@ -185,7 +199,11 @@ impl SshOptions {
         let mut args = Vec::new();
         for option in [
             "ControlMaster=auto".to_owned(),
-            format!("ControlPath={}", self.control_dir.control_path()),
+            format!(
+                "ControlPath={}",
+                self.control_dir
+                    .control_path(if self.forward_agent { "a" } else { "" })
+            ),
             format!("ControlPersist={}", CONTROL_PERSIST.as_secs()),
             format!("ConnectTimeout={}", CONNECT_TIMEOUT.as_secs()),
             format!("ServerAliveInterval={}", SERVER_ALIVE_INTERVAL.as_secs()),
@@ -195,9 +213,11 @@ impl SshOptions {
             args.push(option);
         }
         let call_args: &[&str] = match call {
-            SshCall::Cargo => &["-T", "-A"],
+            SshCall::Cargo if self.forward_agent => &["-T", "-A"],
+            SshCall::Cargo => &["-T", "-o", "ForwardAgent=no"],
             SshCall::Transfer => &["-o", "ForwardAgent=no"],
-            SshCall::OpenMaster => &["-f", "-N", "-o", "ForwardAgent=yes"],
+            SshCall::OpenMaster if self.forward_agent => &["-f", "-N", "-o", "ForwardAgent=yes"],
+            SshCall::OpenMaster => &["-f", "-N", "-o", "ForwardAgent=no"],
             SshCall::CheckMaster => &["-O", "check"],
         };
         args.extend(call_args.iter().map(|&arg| arg.to_owned()));
