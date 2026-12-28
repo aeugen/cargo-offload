@@ -238,6 +238,7 @@ impl Fixture {
             &format!(
                 r#"printf 'nix %s\n' "$*" >>'{log}'
 [ "$1" = develop ] || exit 64
+if [ -e '{ctl}'/broken-"${{2##*/}}" ]; then exit 1; fi
 if [ "$3" = --profile ]; then mkdir -p -- "$4"; exit 0; fi
 [ "$3" = -c ] || exit 64
 FAKE_PROFILE=$2
@@ -891,6 +892,44 @@ fn a_result_counts_only_after_the_evaluation() {
 
     assert_eq!(result.0.expect("call"), 0);
     assert_eq!(fixture.cargo_runs(), [HASH_A, HASH_B]);
+}
+
+/// The last known dev shell cannot be built, and the project has another
+/// one now. The failed call must wait for the evaluation, or every later call
+/// starts with the broken dev shell again.
+#[test]
+fn a_dev_shell_that_cannot_be_built_is_left_when_the_evaluation_gives_another() {
+    let (fixture, mut fifos) = Fixture::new();
+    fixture.in_remote_store(DRV_A);
+    fixture.in_remote_store(DRV_B);
+    fixture
+        .state()
+        .remember(&fixture.worktree(), &system(), &drv(DRV_A))
+        .expect("remember");
+    let name = Path::new(DRV_A).file_name().expect("store path name");
+    fixture.control(&format!("broken-{}", name.display()), "");
+    fixture.control("eval-gate", "");
+    fixture.control("signal-exit", "");
+
+    let result = thread::scope(|scope| {
+        let call = scope.spawn(|| fixture.run(&fixture.user(), &["build"]));
+        println!("step: wait until the transport of the failed call exited");
+        let mut exited = File::open(fixture.path("exited")).expect("open FIFO");
+        io::copy(&mut exited, &mut io::sink()).expect("read to the end");
+        println!("step: the evaluation gives a new derivation");
+        fifos.answer_evaluation(DRV_B);
+        call.join().expect("call thread")
+    });
+
+    assert_eq!(result.0.expect("call"), 0);
+    assert_eq!(fixture.cargo_runs(), [HASH_B]);
+    assert_eq!(
+        fixture
+            .state()
+            .last_known(&fixture.worktree(), &system())
+            .expect("state"),
+        Some(drv(DRV_B))
+    );
 }
 
 /// The user stages a change, unstages it, and runs `git gc --prune=now`.

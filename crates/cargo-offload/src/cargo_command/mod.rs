@@ -66,7 +66,7 @@ use crate::{
     local_state::{load_or_create_client_id, random_bytes, state_dir},
     nix::{EnvMode, FLAKE_VARIABLE, FlakeRef, NixCli, NixState, NixSystem},
     plain::{RustupPrompt, toolchain_source},
-    runner::{self, CallOutput, LocalStreams, RunOutcome, local_progress_width},
+    runner::{self, CallOutput, LocalStreams, RunError, RunOutcome, local_progress_width},
     ssh_session::SshSession,
     sync::{confirmed::ConfirmedSnapshots, snapshot::Repository},
 };
@@ -591,7 +591,17 @@ impl CargoCommand {
                 output,
                 env.stop(),
             )
-            .map_err(CargoError::from_run)?;
+            .map_err(CargoError::from_run);
+            // A call that the host ended before Cargo can have failed to
+            // build a dev shell that the project no longer has, so only the
+            // evaluation says whether it counts. A lost connection does not
+            // wait for it.
+            let outcome = match outcome {
+                Err(error) if !matches!(error, CargoError::Run(RunError::Status { .. })) => {
+                    return Err(error);
+                }
+                outcome => outcome,
+            };
             // D-021: no result counts before the evaluation confirmed the
             // derivation of the call.
             let (settled_env, settled) = env.settle(state, &self.worktree, system)?;
@@ -602,7 +612,7 @@ impl CargoCommand {
                 );
                 continue;
             }
-            match outcome {
+            match outcome? {
                 RunOutcome::Finished {
                     exit,
                     paths,

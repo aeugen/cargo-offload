@@ -46,7 +46,8 @@ The client therefore does not wait for the evaluation (D-021):
 - The client stores a path as the last known one only after the evaluation gave it.
 - The target sync of a synced call starts only after the confirmation, so a local `target/` never receives outputs of a wrong dev shell.
 - The client prints one line when it restarts a call for a new dev shell.
-- When a call fails outside Cargo, for example on a lost connection, the client reports the error at once and does not wait for the evaluation.
+- When the connection is lost, the client reports the error at once and does not wait for the evaluation.
+- When the host ends a call before Cargo, for example because the dev shell cannot be built, the client waits for the evaluation. With another derivation it runs the call again. Without this, a last known derivation that cannot be built would be used for every later call.
 - The derivation path is a hash of the whole environment. It changes exactly when the environment changes.
 - Evaluation does not build. A macOS client can evaluate the dev shell of a Linux host. This was confirmed on 2026-11-27: a Linux machine evaluated `devShells.aarch64-darwin.default.drvPath` of this repository.
 - The remote host never evaluates the flake. Without `.git`, a flake on the remote host would be a `path:` flake. Nix would then copy the whole source tree into the store after each edit.

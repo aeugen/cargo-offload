@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run in the default dev shell of a project flake in Nix mode, or through rustup and the project toolchain in plain mode.
 - Run in the flake and dev shell of `CARGO_OFFLOAD_FLAKE` (`<flake ref>[#<shell name>]`) instead, evaluated with `--impure`.
 - Run Cargo on this machine when the host cannot be used, and run `CARGO_OFFLOAD_PRE_CONNECT` before the connection.
+- Leave a dev shell that cannot be built on the host as soon as the project has another one; every later call started with it.
 - Send the build settings of the local Cargo configuration to the host (compiler flags, linkers, profiles, never credentials), so local Cargo can use what the host built.
 - Let commands in the same-paths namespace mount FUSE file systems; `fusermount3` failed with `Operation not permitted`.
 - Give these commands no capability when `fusermount3` of the host has `cap_sys_admin` of its own, so an unmount is refused as it is locally.
