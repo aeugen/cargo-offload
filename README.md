@@ -206,6 +206,14 @@ A login shell on the host can replace the forwarded `SSH_AUTH_SOCK`. This happen
 
 Keep the `SSH_AUTH_SOCK` of the SSH session in the start-up files of the login shell on the host. Do not replace it with the socket of a host agent.
 
+### FUSE tests of an unmount fail on the host only
+
+A command on the host has `CAP_SYS_ADMIN` in its namespaces, so that `fusermount3` can mount. Its own `umount2` calls then succeed where a local program gets `EPERM`. Give `fusermount3` of the host the capability instead, and again after each upgrade of its package:
+
+```sh
+sudo setcap cap_sys_admin+ep /usr/bin/fusermount3
+```
+
 ### Local Cargo rebuilds on Ubuntu 24.04 or later
 
 Ubuntu 24.04 and later restrict unprivileged user namespaces by default. `unshare` can succeed while the mount steps fail. The remote build still runs, but local Cargo can rebuild. `doctor` reports the `path method` warning and its reason.

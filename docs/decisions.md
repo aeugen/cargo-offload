@@ -586,6 +586,7 @@ This file records the decisions of the user, with the reason and the history of 
 - Alternatives considered: No namespace for tests: the paths of the tests would differ from local ones. All capabilities: with `CAP_DAC_OVERRIDE`, a test that expects a permission error passes the check of the kernel.
 - Rationale: The mount namespace of the setup belongs to the outer user namespace, so after the return to the remote user, `fusermount3` failed with `Operation not permitted`, also when it is setuid: root has no mapping there.
 - Consequences/constraints: The command differs from a local one: it has `CAP_SYS_ADMIN` in its namespaces, and its mounts are visible only inside the call and end with it. A host where `setpriv` fails in the namespace gets the direct method.
+- Amendment (2026-12-28): a command with `CAP_SYS_ADMIN` can `umount2` where a local one gets `EPERM`, so tests of a refused unmount and of the `fusermount3` helper failed on the host only. When `getcap` shows that `fusermount3` of the host has `cap_sys_admin` in its effective file capabilities, the command gets no capability: `fusermount3` mounts with its own. The administrator of the host sets it with `setcap cap_sys_admin+ep /usr/bin/fusermount3`; an upgrade of the package removes it.
 - Owning architecture section: [Same paths](target-sync.md#same-paths)
 
 **D-066 - Send the build settings of the Cargo configuration**

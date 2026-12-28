@@ -906,3 +906,63 @@ fn a_command_in_the_namespace_can_mount_and_is_still_the_remote_user() {
     );
     assert!(exit.success(), "{exit}");
 }
+
+/// Runs a command in the namespace of a host whose `fusermount3` has the file
+/// capabilities `capabilities`, as `getcap` prints them, and returns the
+/// options of every `setpriv` call.
+fn setpriv_options_with_fusermount(capabilities: &str) -> Vec<String> {
+    let host = Host::new();
+    let bin = host.path("bin");
+    let fusermount = bin.join("fusermount3");
+    executable(&fusermount, "exit 0\n");
+    executable(
+        &bin.join("getcap"),
+        &format!(
+            "if [ -n '{capabilities}' ]; then printf '%s %s\\n' \"$1\" '{capabilities}'; fi\n"
+        ),
+    );
+    let log = host.path("setpriv-log");
+    executable(
+        &bin.join("setpriv"),
+        &format!(
+            "options=\nwhile [ \"$1\" != -- ]; do options=\"$options $1\"; shift; done\n\
+             printf '%s\\n' \"$options\" >>'{}'\nshift\nexec \"$@\"\n",
+            path_str(&log)
+        ),
+    );
+    let script = host.script(&host.path("host/cargo"), "true");
+
+    let (status, _, exit) = host.run(&script);
+
+    assert_eq!(status, Status::Ready(Some(PathMethod::Namespace)));
+    assert!(exit.success(), "{exit}");
+    let calls: Vec<String> = fs::read_to_string(log)
+        .expect("setpriv ran")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(calls.len(), 2, "the probe and the command: {calls:?}");
+    calls
+}
+
+/// A `fusermount3` with a capability of its own mounts without one of the
+/// command. A command with `CAP_SYS_ADMIN` differs from a local one: `umount2`
+/// succeeds for it, so a test that expects a refused unmount fails (D-065).
+#[test]
+fn a_command_gets_no_capability_when_fusermount_has_its_own() {
+    for options in setpriv_options_with_fusermount("cap_sys_admin=ep") {
+        assert_eq!(options, " --inh-caps=-all --ambient-caps=-all");
+    }
+}
+
+#[test]
+fn a_command_keeps_sys_admin_when_fusermount_cannot_use_its_own_capability() {
+    for capabilities in ["", "cap_sys_admin=p", "cap_net_raw=ep"] {
+        for options in setpriv_options_with_fusermount(capabilities) {
+            assert_eq!(
+                options, " --inh-caps=-all,+sys_admin --ambient-caps=-all,+sys_admin",
+                "{capabilities}"
+            );
+        }
+    }
+}

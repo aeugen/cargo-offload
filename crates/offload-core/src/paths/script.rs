@@ -69,7 +69,8 @@ const MAP_USER_EXIT: u8 = 81;
 /// remote user, with `exec` at each step, so the command keeps the process
 /// and the process group of the script's asynchronous list. The command also
 /// gets a mount namespace that its user namespace owns, and `CAP_SYS_ADMIN`
-/// in it (D-065); the probe tries exactly that.
+/// in it unless `fusermount3` has that capability itself (D-065); the probe
+/// tries exactly what the command gets.
 const SETUP: &str = r#"deepest() {
   deepest=/
   rest=${1#/}
@@ -203,10 +204,17 @@ cd -- "$root"
 pivot_root . .
 umount -l .
 umount -l .cargo-offload-upper
-# The command gets a mount namespace of its own user namespace, with
-# CAP_SYS_ADMIN there and no other capability, so FUSE mounts work as they
-# do locally.
+# The command gets a mount namespace of its own user namespace. A
+# fusermount3 with a capability of its own can mount there, and the command
+# gets no capability. Otherwise it gets CAP_SYS_ADMIN there and no other,
+# so FUSE mounts work, but its own mount and umount calls succeed too.
 mounting='--inh-caps=-all,+sys_admin --ambient-caps=-all,+sys_admin'
+fusermount=$(command -v fusermount3) || fusermount=
+if [ -n "$fusermount" ]; then
+  case $(getcap "$fusermount" 2>/dev/null) in
+    *cap_sys_admin*=e*) mounting='--inh-caps=-all --ambient-caps=-all' ;;
+  esac
+fi
 if [ "$mode" = probe ]; then
   unshare --user --map-user="$uid" --map-group="$gid" --mount --keep-caps \
     setpriv $mounting -- true || exit MAP_USER_EXIT
