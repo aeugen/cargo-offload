@@ -4,6 +4,7 @@
 //! local stream that is no terminal. The housekeeping of the remote state
 //! folder runs through the same scripts.
 
+mod compiler_cache;
 mod doctor_probe;
 mod housekeeping;
 mod plain_output;
@@ -12,6 +13,7 @@ mod shell_word;
 mod ssh_options;
 mod status;
 
+pub use compiler_cache::with_compiler_cache;
 pub use doctor_probe::{
     AgentKeys, DiskSpace, DoctorProbe, HostFacts, HostLoader, ProbeError, RemoteTool, ToolState,
 };

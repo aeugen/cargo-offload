@@ -35,6 +35,7 @@ use offload_core::{
     ScriptCommand, ScriptStep, ShellWord, SourceSync, TargetArgs, TargetReport, TargetReportStep,
     WorktreeKey,
     dashboard::{Phase, Transfer},
+    with_compiler_cache,
 };
 
 use self::{
@@ -437,7 +438,7 @@ impl CargoCommand {
             local_cargo: local.cargo.clone(),
             current_dir: current_dir.to_path_buf(),
             relative: relative.to_owned(),
-            cargo: ScriptCommand::new(fixed_word("cargo")).args(words),
+            cargo: with_compiler_cache(ScriptCommand::new(fixed_word("cargo")).args(words)),
             target_args,
             progress,
             build_env: local.build_env.clone(),

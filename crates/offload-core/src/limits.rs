@@ -18,6 +18,10 @@ pub const GC_UNUSED_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// `ssh` gives up a new connection after this time (`ConnectTimeout`, D-029).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The compiler cache server of a call stops this long after the call, so
+/// its writes to a remote cache level can end (D-062).
+pub const SCCACHE_STOP_GRACE: Duration = Duration::from_secs(60);
+
 /// Interval of the SSH keepalive probes (`ServerAliveInterval`, D-028).
 pub const SERVER_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 

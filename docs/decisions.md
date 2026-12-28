@@ -556,3 +556,10 @@ This file records the decisions of the user, with the reason and the history of 
 - Rationale: A team can keep its dev shells in a flake of its own repository, with shells that read the environment.
 - Consequences/constraints: Impure evaluations are not cached by Nix, so each call evaluates once. A new variable per repository belongs in its `.envrc`.
 - Owning architecture section: [Environment](environment.md#another-flake-or-shell)
+
+**D-062 - Each call has its own sccache server**
+- Status: Accepted
+- Decision: When `RUSTC_WRAPPER` of the dev shell is `sccache`, the call gives it a socket of its own (`SCCACHE_SERVER_UDS` in a folder of `/var/tmp`) and stops the server 60 s after the call, detached.
+- Alternatives considered: One server for all calls: it keeps the `TMPDIR` and the mount namespace of the first call, so the next build fails. A stop right after the call: `sccache` 0.21 writes its remote cache levels in the background after it reports a compile as done, so the last writes are lost. `SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY=all` makes the writes part of the compile, but then a remote level that cannot be checked stops the server from starting.
+- Consequences/constraints: A server of a finished call, and with it the mount namespace of the call, lives for another 60 s. Parallel calls run one server each on the same disk cache.
+- Owning architecture section: [Compiler cache](environment.md#compiler-cache)

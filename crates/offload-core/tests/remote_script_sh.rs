@@ -22,7 +22,7 @@ use std::{
 
 use offload_core::{
     BOOTSTRAP_COMMAND, RemoteScript, Repair, ScriptBuilder, ScriptCleanup, ScriptCommand,
-    ScriptStep, ShellWord,
+    ScriptStep, ShellWord, with_compiler_cache,
 };
 use tempfile::TempDir;
 
@@ -585,6 +585,169 @@ echo "${CARGO_TERM_COLOR-unset} ${CARGO_TERM_PROGRESS_WHEN-unset} ${CARGO_TERM_P
         (output.as_str(), status.code()),
         ("cargo-offload ready\n0 0\nalways always 100\n", Some(0))
     );
+}
+
+/// A dev shell whose `RUSTC_WRAPPER` is a fake `sccache`, with fake
+/// `sleep` and `rm` that the detached stop of a call reaches.
+struct SccacheShell {
+    bin: PathBuf,
+    log: PathBuf,
+    removed: PathBuf,
+}
+
+impl SccacheShell {
+    fn new(fixture: &Fixture) -> Self {
+        let bin = fixture.root.join("fake-bin");
+        fs::create_dir(&bin).expect("fake bin");
+        let log = fixture.root.join("sccache.log");
+        let removed = fixture.fifo("removed");
+        let executable = |name: &str, body: String| {
+            let path = bin.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write fake");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        };
+        executable(
+            "sccache",
+            format!(
+                "printf '%s %s\\n' \"$1\" \"$SCCACHE_SERVER_UDS\" >>'{}'\n",
+                log.display()
+            ),
+        );
+        executable("sleep", String::new());
+        executable(
+            "rm",
+            format!(
+                "PATH=${{PATH#*:}}\nrm \"$@\"\nfor last; do :; done\n\
+                 printf '%s\\n' \"$last\" >'{}'\n",
+                removed.display()
+            ),
+        );
+        Self { bin, log, removed }
+    }
+
+    /// The command prefix, as `nix develop` is one.
+    fn prefix(&self) -> ScriptCommand {
+        let path = std::env::var("PATH").expect("PATH names the shell tools");
+        ScriptCommand::new(word("env"))
+            .arg(word(&format!("PATH={}:{path}", self.bin.display())))
+            .arg(word(&format!(
+                "RUSTC_WRAPPER={}",
+                self.bin.join("sccache").display()
+            )))
+            .arg(word("SCCACHE_SERVER_UDS=/the/socket/of/the/dev-shell"))
+    }
+
+    /// The folder that the detached stop removed, once it did.
+    fn removed_folder(&self) -> String {
+        let mut line = String::new();
+        File::open(&self.removed)
+            .and_then(|mut fifo| fifo.read_to_string(&mut line))
+            .expect("read FIFO");
+        line.trim_end().to_owned()
+    }
+}
+
+/// Stands in for Cargo's first compile: the client creates the socket of
+/// the server that it starts.
+const COMPILE: &str = r#"printf '%s\n' "$SCCACHE_SERVER_UDS"; : >"$SCCACHE_SERVER_UDS""#;
+
+/// A compiler cache server that outlived its call kept the `TMPDIR` and the
+/// mount namespace of that call, and failed the next build. So each call has
+/// a server of its own and stops it.
+#[test]
+fn each_call_runs_and_stops_its_own_compiler_cache_server() {
+    let fixture = Fixture::new();
+    let shell = SccacheShell::new(&fixture);
+    let ticks = fixture.ticks("ticks");
+    let script = fixture
+        .builder(with_compiler_cache(sh(&format!("{COMPILE}; exit 3"), &[])))
+        .command_prefix(shell.prefix())
+        .watchdog_tick(ticks.command())
+        .build();
+
+    let mut sockets = Vec::new();
+    for _ in 0..2 {
+        let (output, status) = Call::start(&script).finish();
+        assert_eq!(status.code(), Some(3), "the exit code of the command");
+        let socket = output.lines().nth(1).expect("a socket").to_owned();
+        let folder = shell.removed_folder();
+        assert_eq!(Path::new(&socket).parent(), Some(Path::new(&folder)));
+        assert!(!Path::new(&folder).exists(), "{folder} is removed");
+        sockets.push(socket);
+    }
+
+    assert_ne!(sockets[0], sockets[1], "a new server for each call");
+    let stops: String = sockets
+        .iter()
+        .map(|socket| format!("--stop-server {socket}\n"))
+        .collect();
+    assert_eq!(fs::read_to_string(&shell.log).expect("log"), stops);
+}
+
+#[test]
+fn a_stopped_call_stops_its_compiler_cache_server() {
+    let fixture = Fixture::new();
+    let shell = SccacheShell::new(&fixture);
+    let ticks = fixture.ticks("ticks");
+    let script = fixture
+        .builder(with_compiler_cache(sh(
+            &format!("{COMPILE}; exec sleep.real 1000"),
+            &[],
+        )))
+        .command_prefix(shell.prefix())
+        .watchdog_tick(ticks.command())
+        .build();
+    // `sleep` of the fake folder returns at once; this one blocks.
+    std::os::unix::fs::symlink(real_tool("sleep"), shell.bin.join("sleep.real")).expect("link");
+
+    let mut call = Call::start(&script);
+    assert_eq!(call.read_line(), "cargo-offload ready\n");
+    let socket = call.read_line().trim_end().to_owned();
+    drop(call.stdin.take());
+    call.finish();
+
+    let folder = shell.removed_folder();
+    assert_eq!(Path::new(&socket).parent(), Some(Path::new(&folder)));
+    assert_eq!(
+        fs::read_to_string(&shell.log).expect("log"),
+        format!("--stop-server {socket}\n")
+    );
+}
+
+#[test]
+fn a_dev_shell_without_sccache_keeps_its_environment() {
+    let fixture = Fixture::new();
+    let ticks = fixture.ticks("ticks");
+    let script = fixture
+        .builder(with_compiler_cache(sh(
+            r#"echo "$SCCACHE_SERVER_UDS $RUSTC_WRAPPER""#,
+            &[],
+        )))
+        .command_prefix(
+            ScriptCommand::new(word("env"))
+                .arg(word("RUSTC_WRAPPER=/usr/bin/other-wrapper"))
+                .arg(word("SCCACHE_SERVER_UDS=/the/socket")),
+        )
+        .watchdog_tick(ticks.command())
+        .build();
+
+    let (output, _) = Call::start(&script).finish();
+
+    assert_eq!(
+        output,
+        "cargo-offload ready\n/the/socket /usr/bin/other-wrapper\n"
+    );
+}
+
+fn real_tool(tool: &str) -> String {
+    let output = Command::new("sh")
+        .args(["-c", "command -v \"$1\"", "sh", tool])
+        .output()
+        .expect("sh runs");
+    String::from_utf8(output.stdout)
+        .expect("UTF-8 path")
+        .trim_end()
+        .to_owned()
 }
 
 /// How a script with three cleanups ends.
