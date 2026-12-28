@@ -76,7 +76,9 @@ impl CargoCommand {
                     "cargo-offload: {} does not have this dev shell yet; sending its recipe",
                     self.host.as_str()
                 );
-                remote.copy_derivation(dev_shell.drv())?;
+                remote
+                    .copy_derivation(dev_shell.drv())
+                    .map_err(CargoError::CopyDerivation)?;
             }
             Repair::StaleTimes => {
                 eprintln!(

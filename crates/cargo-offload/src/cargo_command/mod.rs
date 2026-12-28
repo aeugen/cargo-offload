@@ -27,6 +27,7 @@ use std::{
     os::unix::process::ExitStatusExt,
     panic,
     path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
     thread,
 };
 
@@ -69,6 +70,9 @@ use crate::{
     ssh_session::SshSession,
     sync::{confirmed::ConfirmedSnapshots, snapshot::Repository},
 };
+
+/// The variable that holds a command to run before the connection (D-067).
+pub const PRE_CONNECT_VARIABLE: &str = "CARGO_OFFLOAD_PRE_CONNECT";
 
 /// The remote state folder, relative to the home folder of the remote user
 /// (`docs/architecture.md`, section "Remote layout").
@@ -115,6 +119,8 @@ pub fn run(host: Host, request: CargoRequest) -> Result<u8, CargoError> {
         cargo,
     };
 
+    let local_args = request.args().to_vec();
+    let fallback_host = host.clone();
     let local_run = LocalRun::split(request.args());
     let repository = Repository::discover(&current_dir)?;
     let publisher = Publisher::start(CallInfo {
@@ -140,7 +146,12 @@ pub fn run(host: Host, request: CargoRequest) -> Result<u8, CargoError> {
         Err(error) => error.exit_code(),
     });
 
-    let code = remote?;
+    let code = match remote {
+        Err(error) if error.is_remote_unavailable() => {
+            return run_without_host(&fallback_host, &local, &local_args, &error);
+        }
+        remote => remote?,
+    };
     match local_run {
         Some(local_run) if code == 0 => {
             check_interpreter(local_run.program_query())?;
@@ -186,13 +197,16 @@ fn run_remote(
         local_progress_width(),
     )?;
 
+    pre_connect(&host)?;
     let session = SshSession::open(host)?;
     let path_methods = PathMethods::new(&local.state_dir);
     let nix_state = NixState::new(local.state_dir.clone());
     let query = command.env.system_query();
-    let system = nix_state.remote_system(session.host(), query, || {
-        query.command(session.options(), session.host())
-    })?;
+    let system = nix_state
+        .remote_system(session.host(), query, || {
+            query.command(session.options(), session.host())
+        })
+        .map_err(CargoError::SystemQuery)?;
     if local_run.is_some() && system != local.system {
         return Err(CargoError::RunCrossSystem {
             local: local.system.clone(),
@@ -223,10 +237,51 @@ fn run_remote(
     )
 }
 
-/// Runs `cargo run` locally and returns its exit code, or 128 plus the
-/// signal that ended it, as a shell reports it.
+/// Runs the command of `CARGO_OFFLOAD_PRE_CONNECT` with `sh -c` before the
+/// first connection, for example to start the host. Its output goes to
+/// standard error, so it cannot mix with the output of Cargo.
+fn pre_connect(host: &Host) -> Result<(), CargoError> {
+    let Some(command) = env::var_os(PRE_CONNECT_VARIABLE).filter(|command| !command.is_empty())
+    else {
+        return Ok(());
+    };
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .env("CARGO_OFFLOAD_HOST", host.as_str())
+        .stdin(Stdio::null())
+        .stdout(io::stderr())
+        .status();
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        status => Err(CargoError::PreConnect(status)),
+    }
+}
+
+/// Says why `host` cannot be used, and runs the local Cargo with the
+/// arguments of the call.
+fn run_without_host(
+    host: &Host,
+    local: &LocalContext,
+    args: &[OsString],
+    error: &CargoError,
+) -> Result<u8, CargoError> {
+    eprintln!(
+        "cargo-offload: cannot use {}, running Cargo on this machine: {error}",
+        host.as_str()
+    );
+    status_code(Command::new(&local.cargo).args(args).status())
+}
+
+/// Runs `cargo run` locally.
 fn run_locally(local_run: &LocalRun) -> Result<u8, CargoError> {
-    let status = local_run.command().status().map_err(CargoError::LocalRun)?;
+    status_code(local_run.command().status())
+}
+
+/// The exit code of a local Cargo, or 128 plus the signal that ended it, as
+/// a shell reports it.
+fn status_code(status: io::Result<ExitStatus>) -> Result<u8, CargoError> {
+    let status = status.map_err(CargoError::LocalRun)?;
     let code = match (status.code(), status.signal()) {
         (Some(code), _) => code,
         (None, Some(signal)) => 128 + signal,

@@ -279,6 +279,12 @@ Evidence on `hetzner`, 2026-11-27, through the ControlMaster, with `sleep 600` i
 
 macOS was not tested. The mechanism uses only POSIX `sh`, POSIX `kill`, and the `setsid()` call of OpenSSH sshd.
 
+## Unreachable host
+
+A Cargo call whose host cannot be used runs the local Cargo with the same arguments (D-067), after one line on standard error that begins with `cargo-offload: cannot use <host>, running Cargo on this machine:`. The exit code is the one of the local Cargo. `ConnectTimeout` bounds a host that does not answer, and the `ServerAlive` settings bound a connection that breaks.
+
+`CARGO_OFFLOAD_PRE_CONNECT` holds a command that `sh -c` runs before the connection of each Cargo call, with `CARGO_OFFLOAD_HOST` set to the destination. It can start a stopped host. Its output goes to standard error. It must return when the host accepts connections, and it must bound its own waits.
+
 ## Agent forwarding
 
 By default no call forwards the local SSH agent, also when the SSH configuration of the user asks for it (D-064): the root user of the host can use a forwarded agent while a call runs.

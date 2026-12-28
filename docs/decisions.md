@@ -595,3 +595,11 @@ This file records the decisions of the user, with the reason and the history of 
 - Rationale: These settings change the fingerprints, so without them local Cargo builds everything again after the sync.
 - Consequences/constraints: No other table is read. `target.'cfg(...)'` tables, `profile.*.package`, and a flag with a space only give a warning. With a linker in the configuration, each call asks the host once whether it has it. When the worktree and an outer file both set a list of flags, their order can differ from the local one.
 - Owning architecture section: [Configuration of this machine](environment.md#configuration-of-this-machine)
+
+**D-067 - Run Cargo locally when the host cannot be used**
+- Status: Accepted
+- Decision: When `ssh` cannot connect or the connection breaks, the host does not tell its system, the dev shell derivation cannot be copied, or the call fails before its status line, the tool says why on standard error and runs the local Cargo with the same arguments. `CARGO_OFFLOAD_PRE_CONNECT` holds a command that `sh -c` runs before the connection, for example to start the host; when it fails, Cargo runs locally too.
+- Alternatives considered: Fail with exit code 255: a host that stops when idle would block all work. Start and stop hosts in the tool: that belongs to the owner of the host.
+- Rationale: The work goes on as without the tool.
+- Consequences/constraints: A failed build or test, and a failed target sync (exit code 74), stay errors. A connection that breaks in the middle of remote tests runs them again locally. A remote process that itself exits with 255 cannot be told apart from a broken connection. The command before the connection has no deadline.
+- Owning architecture section: [Unreachable host](transport.md#unreachable-host)

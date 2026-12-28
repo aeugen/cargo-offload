@@ -41,7 +41,7 @@ Run the command from the folder where you would run Cargo; the remote Cargo star
 | Code | Meaning |
 |---|---|
 | The code of Cargo | Cargo ran on the host. A test failure gives 101, as with local Cargo. For `run`, the code of the local program. |
-| 255 | The SSH connection failed or broke, or the remote watchdog stopped the call. Nothing synced. |
+| 255 | `gc`: the SSH connection failed or broke. A Cargo call then runs on this machine instead and returns the local exit code. |
 | 74 | Cargo finished, but target finalization failed: the target sync of a synced call, or the target metadata of a lightweight call. The error follows the Cargo output. |
 | 1 | An error of the tool before or around Cargo, for example no host, a refused `+toolchain`, a failed dev shell evaluation, or a missing loader for `run`. |
 
@@ -76,7 +76,7 @@ For a synced command, the profile folders of the remote target (`debug/`, `relea
 
 ## Limits
 
-- A new SSH connection gives up after 30 s. A connection that stops answering ends the call after 60 s with 255, and the host stops the remote build 60 s after the last heartbeat.
+- A new SSH connection gives up after 30 s. A connection that stops answering ends the call after 60 s, Cargo then runs on this machine, and the host stops the remote build 60 s after the last heartbeat.
 - The shared SSH connection stays open 60 minutes after the last call, so later calls start fast.
 - The host keeps 10 % of its disk free (at least 5 GiB, at most 50 GiB): below that, a call deletes whole target folders of other remote workspaces of the same user, least recently used first, and the next call in such a workspace builds its target again. When the floor cannot be reached, the next call prints one warning line.
 - Remote workspaces stay until `cargo offload gc` deletes those unused for 30 days.
@@ -85,7 +85,8 @@ For a synced command, the profile folders of the remote target (`debug/`, `relea
 ## Fixes for common problems
 
 - No host: pass `--host <HOST>` or set `CARGO_OFFLOAD_HOST`.
-- Exit code 255 or "cannot open the SSH connection": run `ssh <HOST> true` in a terminal. A security key (YubiKey) or a smartcard can need a touch or a PIN, which needs a terminal; an agent that refuses the key shows `agent refused operation`. Unlock or touch the key, or load the key with `ssh-add`, then repeat.
+- "cannot open the SSH connection": run `ssh <HOST> true` in a terminal. A security key (YubiKey) or a smartcard can need a touch or a PIN, which needs a terminal; an agent that refuses the key shows `agent refused operation`. Unlock or touch the key, or load the key with `ssh-add`, then repeat.
+- `cargo-offload: cannot use <host>, running Cargo on this machine`: the result is from the local Cargo; the line says what failed on the host.
 - Private git dependencies fail on the host: set `CARGO_OFFLOAD_FORWARD_AGENT=1`, because the agent is not forwarded by default. With it, the login shell of the host can replace the forwarded agent (`SSH_AUTH_SOCK`). `cargo offload doctor` says so; keep the forwarded `SSH_AUTH_SOCK` in the start-up files of that shell.
 - "has no rustup" in plain mode: the tool asks `[y/N]` before it installs rustup on the host, and the question needs a terminal. Without one it stops with 1. Run one call in a terminal and answer `y`, or install rustup on the host.
 - `run` stops because the loader of the program is missing (plain mode on a NixOS client): enable `programs.nix-ld`, or give the project a flake.

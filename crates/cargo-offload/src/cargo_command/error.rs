@@ -11,7 +11,10 @@ use std::{
 
 use offload_core::{CargoBuildEnvError, KeyError, LocalPathError, QuoteError, Repair};
 
-use super::{check_lane::CheckLaneError, local_run::MissingInterpreter, target::TargetSyncError};
+use super::{
+    PRE_CONNECT_VARIABLE, check_lane::CheckLaneError, local_run::MissingInterpreter,
+    target::TargetSyncError,
+};
 use crate::{
     local_state::LocalStateError,
     nix::{NixError, NixSystem, ToolchainRefused},
@@ -82,6 +85,12 @@ pub enum CargoError {
     Nix(NixError),
     /// A plain mode step failed: the toolchain file, or the rustup prompt.
     Plain(PlainError),
+    /// The host did not tell its system.
+    SystemQuery(NixError),
+    /// The dev shell derivation did not reach the host.
+    CopyDerivation(NixError),
+    /// The command of `CARGO_OFFLOAD_PRE_CONNECT` failed.
+    PreConnect(io::Result<ExitStatus>),
     /// The remote call failed outside Cargo.
     Run(RunError),
     /// The remote host answered a repair status again after its repair.
@@ -106,6 +115,27 @@ impl CargoError {
             RunError::Status { exit, .. } if exit.code() == Some(SSH_FAILED) => Self::Connection,
             _ => Self::Run(error),
         }
+    }
+
+    /// Whether the remote host could not be used, so that no result of
+    /// remote Cargo exists and Cargo can run on this machine instead
+    /// (D-067). A failed build or test is not such an error, and neither is
+    /// a problem of this machine or a failed target sync.
+    pub fn is_remote_unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::Session(SessionError::Spawn(_) | SessionError::OpenMaster(_))
+                | Self::SystemQuery(
+                    NixError::Spawn { .. }
+                        | NixError::Failed { .. }
+                        | NixError::UnexpectedOutput { .. },
+                )
+                | Self::CopyDerivation(_)
+                | Self::PreConnect(_)
+                | Self::Run(RunError::Spawn(_) | RunError::WriteInput(_) | RunError::Status { .. })
+                | Self::Connection
+                | Self::Signal(_)
+        )
     }
 
     /// The exit code of `cargo offload` for this error: 255 when `ssh`
@@ -143,7 +173,7 @@ impl Display for CargoError {
                 local.as_str(),
                 remote.as_str()
             ),
-            Self::LocalRun(_) => f.write_str("cannot run the local `cargo run`"),
+            Self::LocalRun(_) => f.write_str("cannot run the local Cargo"),
             Self::MissingInterpreter(error) => error.fmt(f),
             Self::Random(_) => f.write_str("cannot read random bytes from /dev/urandom"),
             Self::TargetSync(error) => error.fmt(f),
@@ -175,7 +205,15 @@ impl Display for CargoError {
             Self::NoCargoHome => f.write_str("no local CARGO_HOME: set CARGO_HOME or HOME"),
             Self::LocalPath(error) => error.fmt(f),
             Self::Session(error) => error.fmt(f),
-            Self::Nix(error) => error.fmt(f),
+            Self::Nix(error) | Self::SystemQuery(error) | Self::CopyDerivation(error) => {
+                error.fmt(f)
+            }
+            Self::PreConnect(Ok(status)) => {
+                write!(f, "the command of {PRE_CONNECT_VARIABLE} failed ({status})")
+            }
+            Self::PreConnect(Err(_)) => {
+                write!(f, "cannot run the command of {PRE_CONNECT_VARIABLE}")
+            }
             Self::Plain(error) => error.fmt(f),
             Self::Run(error) => error.fmt(f),
             Self::RepeatedRepair(repair) => write!(
@@ -212,7 +250,10 @@ impl Error for CargoError {
             Self::Toolchain(error) => error.source(),
             Self::Key(error) => error.source(),
             Self::Session(error) => error.source(),
-            Self::Nix(error) => error.source(),
+            Self::Nix(error) | Self::SystemQuery(error) | Self::CopyDerivation(error) => {
+                error.source()
+            }
+            Self::PreConnect(result) => result.as_ref().err().map(|error| error as _),
             Self::Plain(error) => error.source(),
             Self::Run(error) => error.source(),
             Self::LocalPath(error) => error.source(),
@@ -318,5 +359,40 @@ pub(super) fn cargo_exit(status: ExitStatus) -> Result<u8, CargoError> {
         Some(SSH_FAILED) => Err(CargoError::Connection),
         Some(code) => Ok(u8::try_from(code).expect("an exit code on Unix is 0 to 255")),
         None => Err(CargoError::Signal(status)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::CargoError;
+    use crate::{nix::NixError, runner::RunError};
+
+    /// Another Cargo run on this machine helps only when the host is the
+    /// problem.
+    #[test]
+    fn only_a_host_that_cannot_be_used_means_a_local_run() {
+        let failed = || NixError::UnexpectedOutput {
+            action: "test",
+            output: String::new(),
+        };
+        for error in [
+            CargoError::Connection,
+            CargoError::SystemQuery(failed()),
+            CargoError::CopyDerivation(failed()),
+            CargoError::Run(RunError::Spawn(io::Error::other("test"))),
+        ] {
+            assert!(error.is_remote_unavailable(), "{error}");
+        }
+        for error in [
+            // The same Nix failure on this machine, as in an evaluation.
+            CargoError::Nix(failed()),
+            CargoError::Run(RunError::WriteOutput(io::Error::other("test"))),
+            CargoError::NoCargoHome,
+            CargoError::NoPathMethod,
+        ] {
+            assert!(!error.is_remote_unavailable(), "{error}");
+        }
     }
 }

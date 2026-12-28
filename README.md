@@ -135,7 +135,7 @@ cargo offload --host buildbox check --sync-target
 | Code | Meaning |
 |---|---|
 | The exit code of Cargo | Cargo ran on the host. For `run`, the local program supplies the exit code. |
-| 255 | The SSH connection failed or broke, or the remote watchdog stopped the call. Nothing synced. |
+| 255 | `gc`: the SSH connection failed or broke. A Cargo call then runs on this machine instead and returns the local exit code. |
 | 74 | Cargo finished, but target finalization failed: the target sync of a synced call, or the target metadata of a lightweight call. The error follows the Cargo output. |
 | 1 | The tool failed before or around Cargo. |
 
@@ -184,7 +184,7 @@ The host keeps the state of cargo-offload in `~/.cache/cargo-offload/`. Each wor
 - Only a Linux client with a Linux host is supported. A host with another system or architecture can build, but the target stays on the host and `run` is refused.
 - Nix cannot evaluate a flake in a SHA-256 git repository because libgit2 reports `unknown object format 'sha256'`. A SHA-256 repository therefore works in plain mode only until Nix supports it.
 - One call runs at a time in one worktree. A second call waits for the first.
-- A new SSH connection gives up after 30 seconds. A connection that stops answering ends the call after 60 seconds with exit 255. The host stops the remote build 60 seconds after the last heartbeat.
+- A new SSH connection gives up after 30 seconds. A connection that stops answering ends the call after 60 seconds, and Cargo then runs on this machine. The host stops the remote build 60 seconds after the last heartbeat.
 - No remote run, port forwarding, or generic `exec` command is available yet.
 - Untracked ignored files never reach the host, `include =` in a Cargo configuration file is not followed, and a worktree path with `,` or `:` falls back to the direct path method.
 
@@ -193,6 +193,10 @@ Planned after version 1, among others: `cargo offload run-remote` with port forw
 ## Troubleshooting
 
 Start with `cargo offload --host <host> doctor` and fix its errors first.
+
+### The host is stopped or unreachable
+
+Cargo then runs on this machine, and one line on standard error says why. To start a stopped host first, set `CARGO_OFFLOAD_PRE_CONNECT` to a command that starts it and waits until it accepts SSH connections.
 
 ### Private git dependencies cannot use the local SSH keys
 
