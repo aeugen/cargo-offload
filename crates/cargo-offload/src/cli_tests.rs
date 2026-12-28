@@ -252,3 +252,35 @@ fn rejects_empty_host_and_option_like_host() {
         Err(CliError::InvalidHost("-oProxyCommand=x".to_owned()))
     );
 }
+
+/// D-069: a build or a run compiles no test unit, so it copies none.
+#[test]
+fn only_build_and_run_without_test_targets_skip_the_test_units() {
+    for args in [
+        &["build"][..],
+        &["b", "--release"][..],
+        &["--color", "always", "run"][..],
+        &["r", "--", "--tests"][..],
+    ] {
+        let request = CargoRequest::new(os(args), false);
+        assert_eq!(request.test_units(), TestUnits::Skip, "{args:?}");
+    }
+    for args in [
+        &["build", "--tests"][..],
+        &["build", "--all-targets"][..],
+        &["build", "--benches"][..],
+        &["build", "--test", "it"][..],
+        &["build", "--test=it"][..],
+        &["build", "--bench", "b"][..],
+        &["build", "--bench=b"][..],
+        &["build", "--sync-target"][..],
+        &["test"][..],
+        &["doc"][..],
+        &["unknown"][..],
+    ] {
+        let request = CargoRequest::new(os(args), false);
+        assert_eq!(request.test_units(), TestUnits::Copy, "{args:?}");
+    }
+    let request = CargoRequest::new(os(&["build"]), true);
+    assert_eq!(request.test_units(), TestUnits::Copy);
+}

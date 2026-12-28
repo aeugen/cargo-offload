@@ -4,6 +4,7 @@
 //! value of the client. The client strips it from the output of Cargo.
 
 use std::{
+    collections::HashSet,
     error::Error,
     fmt::{self, Display, Formatter},
     str,
@@ -433,6 +434,10 @@ pub struct TargetReport {
     written: Vec<WrittenUnit>,
     docs: DocFolder,
     manifest: Vec<ManifestFile>,
+    /// The units that Cargo built in test mode.
+    test_units: Vec<TargetUnit>,
+    /// The written units that the copy leaves out.
+    skipped: Vec<TargetUnit>,
 }
 
 impl TargetReport {
@@ -466,6 +471,7 @@ impl TargetReport {
         let mut fingerprints = Vec::new();
         let mut settled = Vec::new();
         let mut doc_units = Vec::new();
+        let mut test_units = Vec::new();
         let mut manifest = Vec::new();
 
         for line in lines {
@@ -530,6 +536,13 @@ impl TargetReport {
                     }
                     settled.push(WrittenUnit::new(unit, call));
                 }
+                "test-unit" => {
+                    let unit = TargetUnit::parse(rest).ok_or_else(invalid)?;
+                    if !profiles.contains(unit.profile()) {
+                        return Err(invalid());
+                    }
+                    test_units.push(unit);
+                }
                 "file" => manifest.push(ManifestFile::parse(rest).ok_or_else(invalid)?),
                 _ => return Err(invalid()),
             }
@@ -553,6 +566,8 @@ impl TargetReport {
             docs,
             profiles,
             manifest,
+            test_units,
+            skipped: Vec::new(),
         })
     }
 
@@ -575,6 +590,28 @@ impl TargetReport {
     #[must_use]
     pub fn profiles(&self) -> &[ProfileDir] {
         &self.profiles
+    }
+
+    /// Moves the written units that Cargo built in test mode from
+    /// [`written`](Self::written) to [`skipped_units`](Self::skipped_units)
+    /// (D-069).
+    pub fn skip_test_units(&mut self) {
+        let test_units: HashSet<&TargetUnit> = self.test_units.iter().collect();
+        let skipped = &mut self.skipped;
+        self.written.retain(|written| {
+            let skip = test_units.contains(written.unit());
+            if skip {
+                skipped.push(written.unit().clone());
+            }
+            !skip
+        });
+    }
+
+    /// The written units that the copy leaves out, sorted.
+    #[inline]
+    #[must_use]
+    pub fn skipped_units(&self) -> &[TargetUnit] {
+        &self.skipped
     }
 
     /// The units that remote Cargo wrote since the last finished sync, each

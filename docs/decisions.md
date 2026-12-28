@@ -612,3 +612,12 @@ This file records the decisions of the user, with the reason and the history of 
 - Rationale: These variables change what a test run does, so without them a remote run differs from a local one.
 - Consequences/constraints: A value that names a path or a service of the client, such as `JJ_CONFIG`, names nothing on the host. The values are part of the remote script and of the process list of the host while the command starts, so no pattern should match a secret. The tool prints no value. A value with a control character stops the call, as for D-059. The names that the tool sets for remote Cargo stay as it sets them. D-046 still warns about a variable that only the host sets.
 - Owning architecture section: [Target sync](target-sync.md#test-variables)
+
+**D-069 - A build and a run leave the test units on the host**
+- Status: Accepted
+- Decision: The target sync of `build`, `run`, and their aliases does not copy the written units that Cargo built in test mode, the units with a fingerprint file whose name starts with `test-`. With `--tests`, `--test`, `--benches`, `--bench`, `--all-targets`, or `--sync-target`, and for every other command, it copies them. A sync that skipped a unit is not recorded as finished.
+- Alternatives considered: Copy the units that `cargo --message-format=json` names for the command: exact, but it needs a second Cargo call, and the message of a binary does not name its unit folder.
+- Rationale: A `build` after a remote test run copied the test binaries: in jj-vfs, 26.8 GB of 29.9 GB were units that only the test build has, 24.2 GB of them test executables.
+- Consequences/constraints: A local copy of a skipped unit stays as it is, so the next local test builds it again. The libraries that only tests use are still copied. Until a full sync, the call markers stay, the report of each call lists every unit since the last full sync, and `doc/` syncs again when such a call wrote a doc unit. Only units that a call since the last full sync wrote are skipped: a unit that a full sync handled once and that is now absent locally, for example after `cargo clean`, comes back.
+- Amends: D-060 (`build` and `run` no longer copy the whole target).
+- Owning architecture section: [What syncs](target-sync.md#what-syncs)

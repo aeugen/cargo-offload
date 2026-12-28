@@ -74,12 +74,47 @@ pub enum TargetSyncPolicy {
     Full,
 }
 
+/// Whether the target sync copies the units that Cargo built in test mode
+/// (D-069).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestUnits {
+    /// Copy every unit of the call.
+    Copy,
+    /// Leave the test units on the host: the command compiles none, so a
+    /// local run of it needs none.
+    Skip,
+}
+
+impl TestUnits {
+    /// The choice for `args`: `build` and `run` skip the test units, unless
+    /// an option before the first `--` selects targets that Cargo builds in
+    /// test mode. Every other command copies them.
+    fn of(subcommand: Option<&str>, args: &[OsString]) -> Self {
+        let selects_tests = args
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .filter_map(|arg| arg.to_str())
+            .any(|arg| {
+                matches!(
+                    arg.split_once('=').map_or(arg, |(name, _)| name),
+                    "--tests" | "--test" | "--benches" | "--bench" | "--all-targets"
+                )
+            });
+        if matches!(subcommand, Some("build" | "b" | "run" | "r")) && !selects_tests {
+            Self::Skip
+        } else {
+            Self::Copy
+        }
+    }
+}
+
 /// A Cargo subcommand and its arguments, with the target policy selected
 /// from the command line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CargoRequest {
     args: Vec<OsString>,
     target: TargetSyncPolicy,
+    test_units: TestUnits,
 }
 
 impl CargoRequest {
@@ -104,6 +139,12 @@ impl CargoRequest {
         } else {
             TargetSyncPolicy::Lightweight
         };
+        // `--sync-target` asks for the whole target, test units included.
+        let mut test_units = if sync_target {
+            TestUnits::Copy
+        } else {
+            TestUnits::of(subcommand, &args)
+        };
         let mut after_separator = false;
         let args = args
             .into_iter()
@@ -117,12 +158,17 @@ impl CargoRequest {
                 }
                 if arg == "--sync-target" {
                     target = TargetSyncPolicy::Full;
+                    test_units = TestUnits::Copy;
                     return false;
                 }
                 true
             })
             .collect();
-        Self { args, target }
+        Self {
+            args,
+            target,
+            test_units,
+        }
     }
 
     /// The arguments to send to remote Cargo.
@@ -133,6 +179,11 @@ impl CargoRequest {
     /// The target finalization selected for this call.
     pub(crate) fn target_policy(&self) -> TargetSyncPolicy {
         self.target
+    }
+
+    /// Whether the target sync of this call copies the test units.
+    pub(crate) fn test_units(&self) -> TestUnits {
+        self.test_units
     }
 
     /// Replaces the arguments after the existing command-lane transforms,

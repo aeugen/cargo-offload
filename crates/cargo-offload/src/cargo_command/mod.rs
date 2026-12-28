@@ -61,7 +61,7 @@ pub use self::{
 };
 use crate::{
     cargo_config,
-    cli::{CargoRequest, Host, TargetSyncPolicy},
+    cli::{CargoRequest, Host, TargetSyncPolicy, TestUnits},
     dashboard::{CallInfo, Publisher},
     local_state::{load_or_create_client_id, random_bytes, state_dir},
     nix::{EnvMode, FLAKE_VARIABLE, FlakeRef, NixCli, NixState, NixSystem},
@@ -374,6 +374,7 @@ pub struct CargoCommand {
     local_target: LocalTarget,
     local_system: NixSystem,
     target_policy: TargetSyncPolicy,
+    test_units: TestUnits,
 }
 
 /// Where the target of a call goes.
@@ -504,6 +505,7 @@ impl CargoCommand {
             remote_tree,
             local_system: local.system.clone(),
             target_policy: request.target_policy(),
+            test_units: request.test_units(),
         })
     }
 
@@ -699,7 +701,10 @@ impl CargoCommand {
             }
             TargetPlan::Sync { .. } => {
                 publisher.phase(Phase::TargetSync(Transfer::new(None)));
-                let report = parse_target_report(report.as_deref())?;
+                let mut report = parse_target_report(report.as_deref())?;
+                if self.test_units == TestUnits::Skip {
+                    report.skip_test_units();
+                }
                 let synced = sync_target(
                     &report,
                     &self.local_target,

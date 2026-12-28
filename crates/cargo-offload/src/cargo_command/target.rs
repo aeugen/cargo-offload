@@ -383,6 +383,8 @@ pub(super) fn validate_target_metadata(report: &TargetReport) -> Result<(), Targ
 ///   it is, with its files and times.
 /// - A unit that no reported call wrote and that does not exist locally
 ///   arrives with the remote times.
+/// - A unit that the report skips (D-069) stays as it is, or stays absent,
+///   and the sync then does not count as finished.
 /// - `doc/` syncs only when a reported call wrote a doc unit; otherwise the
 ///   local `doc/` stays as it is.
 /// - Before rsync, the files of the manifest whose content a sibling
@@ -431,7 +433,12 @@ pub fn sync_target(
     let locks = ProfileLocks::acquire(&dir, profiles, |lock| {
         on_event(SyncEvent::LockWait(lock));
     })?;
-    let kept = kept_units(&dir, profiles, report.written())?;
+    // A skipped unit is excluded like a kept one, also when it does not
+    // exist locally, so no step copies it or sets its time.
+    let mut kept = kept_units(&dir, profiles, report.written())?;
+    kept.extend_from_slice(report.skipped_units());
+    kept.sort_unstable();
+    kept.dedup();
     let copy_set = CopySet::new(profiles, &kept, report.docs());
 
     copy_from_siblings(
@@ -456,7 +463,11 @@ pub fn sync_target(
         report.manifest(),
         &mut on_event,
     )?;
-    local.record_synced(call)?;
+    // The markers of a sync that left units out stay, so a later full sync
+    // still gives those units the time of their call.
+    if report.skipped_units().is_empty() {
+        local.record_synced(call)?;
+    }
     drop(locks);
     Ok(TargetSync::Copied)
 }

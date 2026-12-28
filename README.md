@@ -158,6 +158,8 @@ For a synced call, back from the host:
 - The profile folders of the remote target, such as `debug/` and `release/`, with their build state.
 - `doc/` and the outputs.
 
+`build` and `run` also leave the test binaries of an earlier remote test on the host, unless an option selects test targets or `--sync-target` is given.
+
 `incremental/` stays on the host. A target folder outside the worktree stays on the host. When sibling worktrees have identical output files, the target sync copies their content locally before rsync transfers the remaining files.
 
 A lightweight call downloads none of this and leaves the local target untouched, so the next local Cargo command can rebuild. Its units still track for a later sync, which then includes them with their original call times.
