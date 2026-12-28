@@ -270,6 +270,10 @@ case $t in /*) ;; *) t=$(pwd -P)/$t ;; esac
 printf 'environment %s CI=%s CARGO_INCREMENTAL=%s CARGO_PROFILE_DEV_DEBUG=%s CARGO_PROFILE_REMOTE_ONLY=%s\n' \
   "$1" "${{CI-unset}}" "${{CARGO_INCREMENTAL-unset}}" \
   "${{CARGO_PROFILE_DEV_DEBUG-unset}}" "${{CARGO_PROFILE_REMOTE_ONLY-unset}}" >>'{log}'
+if [ -e '{ctl}'/remote-login-env ]; then
+  printf 'test-environment %s JJ_HOST_ONLY=%s JJ_BOTH=%s RUST_LOG=%s\n' "$1" \
+    "${{JJ_HOST_ONLY-unset}}" "${{JJ_BOTH-unset}}" "${{RUST_LOG-unset}}" >>'{log}'
+fi
 if [ "$1" = metadata ]; then
   printf '%s\n' "$*" >>'{log}'
   if [ -e '{ctl}'/metadata-fail ]; then
@@ -579,7 +583,10 @@ impl RemoteHost for Fixture {
         if self.path("ctl/remote-login-env").exists() {
             command
                 .env("CI", "remote")
-                .env("CARGO_PROFILE_REMOTE_ONLY", "remote");
+                .env("CARGO_PROFILE_REMOTE_ONLY", "remote")
+                .env("JJ_HOST_ONLY", "host")
+                .env("JJ_BOTH", "host")
+                .env_remove("RUST_LOG");
         }
         command
     }
@@ -652,6 +659,31 @@ fn local_build_settings_reach_cargo_and_its_target_metadata() {
             "environment metadata CI=local value CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=2 \
              CARGO_PROFILE_REMOTE_ONLY=unset",
         ]
+    );
+}
+
+#[test]
+fn local_test_variables_reach_cargo_and_the_host_keeps_its_own() {
+    let (fixture, _fifos) = Fixture::new();
+    fixture.in_remote_store(DRV_A);
+    fixture.control("remote-login-env", "");
+    let mut command = fixture
+        .command(&fixture.user(), &["check"])
+        .expect("command");
+    command.build_env = CargoBuildEnv::from_env([("JJ_BOTH", "local"), ("RUST_LOG", "debug")])
+        .expect("valid settings");
+
+    let (result, _) = fixture.run_command(&command);
+    assert_eq!(result.expect("call"), 0);
+
+    let environments: Vec<String> = fixture
+        .log()
+        .into_iter()
+        .filter(|line| line.starts_with("test-environment check "))
+        .collect();
+    assert_eq!(
+        environments,
+        ["test-environment check JJ_HOST_ONLY=host JJ_BOTH=local RUST_LOG=debug"]
     );
 }
 

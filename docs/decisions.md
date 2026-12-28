@@ -604,3 +604,11 @@ This file records the decisions of the user, with the reason and the history of 
 - Rationale: The work goes on as without the tool.
 - Consequences/constraints: A failed build or test, and a failed target sync (exit code 74), stay errors. A connection that breaks in the middle of remote tests runs them again locally. A remote process that itself exits with 255 cannot be told apart from a broken connection. The command before the connection has no deadline.
 - Owning architecture section: [Unreachable host](transport.md#unreachable-host)
+
+**D-068 - Send the test variables of the client to remote Cargo**
+- Status: Accepted
+- Decision: The client passes `RUST_LOG`, `RUST_BACKTRACE`, and every `JJ_*`, `NEXTEST_*`, and `INSTA_*` variable of its own environment to remote Cargo, and so to the tests. `CARGO_OFFLOAD_FORWARD_ENV` adds names and `PREFIX*` patterns, separated by commas or white space. No other variable is added. A variable that the client lacks keeps the value of the host: the script never clears these names.
+- Alternatives considered: Clear them on the host as D-059 does: the host sets some itself, for example to require tests that need its services. Forward the whole environment: it holds secrets and paths of the client.
+- Rationale: These variables change what a test run does, so without them a remote run differs from a local one.
+- Consequences/constraints: A value that names a path or a service of the client, such as `JJ_CONFIG`, names nothing on the host. The values are part of the remote script and of the process list of the host while the command starts, so no pattern should match a secret. The tool prints no value. A value with a control character stops the call, as for D-059. The names that the tool sets for remote Cargo stay as it sets them. D-046 still warns about a variable that only the host sets.
+- Owning architecture section: [Target sync](target-sync.md#test-variables)

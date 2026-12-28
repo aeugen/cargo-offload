@@ -318,6 +318,10 @@ Remote Cargo sees the client's `CI`, `CARGO_INCREMENTAL`, and every `CARGO_PROFI
 
 The remote script first clears `CI`, `CARGO_INCREMENTAL`, and every inherited `CARGO_PROFILE_*` variable, so the login environment of the host cannot add a setting that is unset locally. It then applies each forwarded value with the same shell quoting as the other command values. A selected value that is not UTF-8 or contains a control character, including NUL, stops the call with an error that names the variable but not its value. D-046 does not warn about these names as differing tracked variables.
 
+### Test variables
+
+The Cargo command, and so the tests, also sees the client's `RUST_LOG`, `RUST_BACKTRACE`, and every `JJ_*`, `NEXTEST_*`, and `INSTA_*` variable (D-068). `CARGO_OFFLOAD_FORWARD_ENV` adds names and `PREFIX*` patterns, separated by commas or white space, for example `SPANNER_EMULATOR_HOST,MY_*`; an entry that is neither stops the call. A project can set it in its `.envrc`. The values go the same way as the build settings, with one difference: the script clears none of these names, so a variable that the client lacks keeps the value of the host. Do not add a pattern that matches a secret: the values are part of the remote script and, while the command starts, of the process list of the host.
+
 ### Tracked environment
 
 A build script that prints `cargo:rerun-if-env-changed=<name>` makes Cargo record the value of that variable in the fingerprint of the build-script run; local Cargo runs the build script again when its own value differs. The dev shell is the same on both sides, but an outer environment, for example a global `CPATH` from the home-manager configuration, reaches the local Cargo and not the remote one (D-046).

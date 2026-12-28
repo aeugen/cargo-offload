@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Send the build settings of the local Cargo configuration to the host (compiler flags, linkers, profiles, never credentials), so local Cargo can use what the host built.
 - Let commands in the same-paths namespace mount FUSE file systems; `fusermount3` failed with `Operation not permitted`.
 - Give these commands no capability when `fusermount3` of the host has `cap_sys_admin` of its own, so an unmount is refused as it is locally.
+- Send `RUST_LOG`, `RUST_BACKTRACE`, `JJ_*`, `NEXTEST_*`, `INSTA_*`, and the names of `CARGO_OFFLOAD_FORWARD_ENV` to remote Cargo and the tests.
 - Forward the SSH agent only with `CARGO_OFFLOAD_FORWARD_AGENT=1`; it was forwarded by default.
 - Share `sccache` entries between the client and the host: rustc on the host sees the `CARGO_*` variables of the client, and the client sends its `SCCACHE_BASEDIRS`.
 - Run a separate `sccache` server for each call, so a server of an earlier call cannot fail a build.

@@ -72,6 +72,8 @@ The snapshot includes tracked files, even those that an ignore rule matches, and
 
 Remote Cargo receives the local values of `CI`, `CARGO_INCREMENTAL`, and every `CARGO_PROFILE_*` variable. Names that are unset locally are cleared from the remote login environment, so Cargo computes the same build settings on both sides.
 
+Cargo and the tests also get the local `RUST_LOG`, `RUST_BACKTRACE`, `JJ_*`, `NEXTEST_*`, and `INSTA_*` variables. `CARGO_OFFLOAD_FORWARD_ENV` adds names and `PREFIX*` patterns, such as `SPANNER_EMULATOR_HOST,MY_*`. A variable that is unset locally keeps the value of the host.
+
 On Linux hosts, a mount namespace gives remote Cargo the local worktree path and local `CARGO_HOME` path. The local fingerprints of Cargo then agree with the remote build. For `run`, the tool syncs the build and then runs `cargo run` locally.
 
 ## Requirements

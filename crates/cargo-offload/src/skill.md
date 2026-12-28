@@ -73,6 +73,7 @@ For a synced command, the profile folders of the remote target (`debug/`, `relea
 - `+toolchain` arguments are refused in both modes: the project owns the toolchain.
 - Remote Cargo sees the local `CARGO_HOME` path and the local worktree path in a mount namespace on Linux hosts. In plain mode with a rustup Cargo, it also mirrors `RUSTUP_HOME` so local `clippy` stays fresh. Without the namespace, or with a non-rustup Cargo, plain-mode `clippy` warns once per host that local `cargo clippy` rebuilds the workspace crates; `cargo offload doctor` names the path reason.
 - Remote Cargo receives local `CI`, `CARGO_INCREMENTAL`, and `CARGO_PROFILE_*` values; names unset locally are unset remotely.
+- Remote Cargo and the tests also get local `RUST_LOG`, `RUST_BACKTRACE`, `JJ_*`, `NEXTEST_*`, and `INSTA_*` values; `CARGO_OFFLOAD_FORWARD_ENV` adds names and `PREFIX*` patterns. Names unset locally keep the value of the host.
 
 ## Limits
 

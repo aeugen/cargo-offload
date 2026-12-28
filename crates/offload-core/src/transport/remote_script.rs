@@ -60,8 +60,69 @@ const RUSTC_HIDDEN_NAMES: [&str; 4] = [
     "CARGO_TERM_PROGRESS_WIDTH",
 ];
 
-/// The local Cargo build settings of D-059, quoted for every remote Cargo
-/// call of a script.
+/// The variables that tests and the programs under test read (D-068). A
+/// client that lacks one leaves the value of the host.
+const TEST_SETTING_NAMES: [&str; 2] = ["RUST_LOG", "RUST_BACKTRACE"];
+const TEST_SETTING_PREFIXES: [&str; 3] = ["JJ_", "NEXTEST_", "INSTA_"];
+
+/// The variable of the client that adds names and `PREFIX*` patterns to the
+/// variables of D-068, separated by commas or white space.
+const FORWARD_ENV_VARIABLE: &str = "CARGO_OFFLOAD_FORWARD_ENV";
+
+/// The variables that the tool sets for every remote Cargo call besides
+/// [`RUSTC_HIDDEN_NAMES`]. No pattern of the client replaces them.
+const COMMAND_ENV_NAMES: [&str; 2] = ["MBX_SHARE_OUT_DIR", "MBX_TARGET_VIEWS"];
+
+/// The names and prefixes of [`FORWARD_ENV_VARIABLE`].
+#[derive(Debug, Default)]
+struct ForwardPatterns {
+    names: Vec<String>,
+    prefixes: Vec<String>,
+}
+
+impl ForwardPatterns {
+    fn parse(value: &OsString) -> Result<Self, CargoBuildEnvError> {
+        let value = value.to_str().ok_or_else(|| CargoBuildEnvError::Quote {
+            variable: FORWARD_ENV_VARIABLE.to_owned(),
+            source: QuoteError::NotUtf8,
+        })?;
+        let mut patterns = Self::default();
+        let entries = value
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|entry| !entry.is_empty());
+        for entry in entries {
+            let prefix = entry.strip_suffix('*');
+            let name = prefix.unwrap_or(entry);
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(CargoBuildEnvError::Pattern {
+                    variable: FORWARD_ENV_VARIABLE.to_owned(),
+                });
+            }
+            match prefix {
+                Some(_) => patterns.prefixes.push(name.to_owned()),
+                None => patterns.names.push(name.to_owned()),
+            }
+        }
+        Ok(patterns)
+    }
+
+    /// Whether D-068 sends the variable `name` of the client.
+    fn selects(&self, name: &str) -> bool {
+        let added = self.names.iter().any(|added| added == name)
+            || self.prefixes.iter().any(|prefix| name.starts_with(prefix));
+        TEST_SETTING_NAMES.contains(&name)
+            || TEST_SETTING_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            || (added
+                && name != FORWARD_ENV_VARIABLE
+                && !RUSTC_HIDDEN_NAMES.contains(&name)
+                && !COMMAND_ENV_NAMES.contains(&name))
+    }
+}
+
+/// The local Cargo build settings of D-059 and test variables of D-068,
+/// quoted for every remote Cargo call of a script.
 #[derive(Clone, Debug, Default)]
 pub struct CargoBuildEnv {
     assignments: Vec<ShellWord>,
@@ -76,34 +137,46 @@ pub struct CargoBuildEnv {
 
 impl CargoBuildEnv {
     /// Collects `CI`, `CARGO_INCREMENTAL`, every `CARGO_PROFILE_*`
-    /// variable, and the `sccache` key settings from `env`, in order of
-    /// their names, and what local rustc sees of the variables that the
-    /// remote side sets (D-063).
+    /// variable, the `sccache` key settings, and the test variables of
+    /// D-068 from `env`, in order of their names, and what local rustc sees
+    /// of the variables that the remote side sets (D-063).
     ///
     /// # Errors
     ///
     /// [`CargoBuildEnvError`] when a selected name has a value that is not
-    /// UTF-8 or contains a control character, including NUL. The error names
-    /// the variable, never its value.
+    /// UTF-8 or contains a control character, including NUL, or when
+    /// `CARGO_OFFLOAD_FORWARD_ENV` holds something that is no name and no
+    /// `PREFIX*` pattern. The error names the variable, never its value.
     pub fn from_env<K, V>(env: impl IntoIterator<Item = (K, V)>) -> Result<Self, CargoBuildEnvError>
     where
         K: Into<OsString>,
         V: Into<OsString>,
     {
+        let env: Vec<(OsString, OsString)> = env
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        let patterns = env
+            .iter()
+            .find(|(name, _)| name == FORWARD_ENV_VARIABLE)
+            .map(|(_, value)| ForwardPatterns::parse(value))
+            .transpose()?
+            .unwrap_or_default();
         let mut values: Vec<(String, OsString)> = env
             .into_iter()
             .filter_map(|(name, value)| {
-                let name = name.into();
                 let name = name.to_str()?;
-                (Self::forwards(name) || RUSTC_HIDDEN_NAMES.contains(&name))
-                    .then(|| (name.to_owned(), value.into()))
+                (Self::forwards(name)
+                    || patterns.selects(name)
+                    || RUSTC_HIDDEN_NAMES.contains(&name))
+                .then(|| (name.to_owned(), value))
             })
             .collect();
         values.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         let mut build_env = Self::default();
         for (name, value) in values {
             let word = Self::word(name.clone(), &value)?;
-            if Self::forwards(&name) {
+            if Self::forwards(&name) || patterns.selects(&name) {
                 build_env.assignments.push(word);
                 // `word` checked that the value is UTF-8.
                 build_env
@@ -222,12 +295,16 @@ pub enum CargoBuildEnvError {
     },
     /// The value contains a control character.
     Control { variable: String },
+    /// The value holds something that is no name and no `PREFIX*` pattern.
+    Pattern { variable: String },
 }
 
 impl Display for CargoBuildEnvError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variable = match self {
-            Self::Quote { variable, .. } | Self::Control { variable } => variable,
+            Self::Quote { variable, .. }
+            | Self::Control { variable }
+            | Self::Pattern { variable } => variable,
         };
         write!(
             f,
@@ -236,6 +313,9 @@ impl Display for CargoBuildEnvError {
         match self {
             Self::Quote { source, .. } => source.fmt(f),
             Self::Control { .. } => f.write_str("the value contains a control character"),
+            Self::Pattern { .. } => {
+                f.write_str("an entry of the value is no variable name and no `PREFIX*` pattern")
+            }
         }
     }
 }
@@ -244,7 +324,7 @@ impl Error for CargoBuildEnvError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Quote { source, .. } => Some(source),
-            Self::Control { .. } => None,
+            Self::Control { .. } | Self::Pattern { .. } => None,
         }
     }
 }

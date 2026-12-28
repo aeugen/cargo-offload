@@ -183,3 +183,85 @@ fn configuration_settings_go_behind_the_local_environment() {
     assert!(!text.contains("thin"), "{text}");
     assert!(text.contains("'CARGO_PROFILE_DEV_DEBUG=1'"), "{text}");
 }
+
+fn script_with(env: &[(&str, &str)]) -> String {
+    let env = CargoBuildEnv::from_env(env.iter().copied()).expect("valid settings");
+    let script = builder().cargo_build_env(env).build();
+    script.as_str().to_owned()
+}
+
+/// D-068: the variables of tests go to the remote command.
+#[test]
+fn the_test_variables_of_the_client_go_to_the_remote_command() {
+    let text = script_with(&[
+        ("JJ_USER", "a b"),
+        ("NEXTEST_PROFILE", "ci"),
+        ("INSTA_UPDATE", "no"),
+        ("RUST_LOG", "debug"),
+        ("RUST_BACKTRACE", "1"),
+        ("RUST_LOG_STYLE", "other"),
+        ("JJX", "other"),
+        ("HOME", "other"),
+    ]);
+    for word in [
+        "'JJ_USER=a b'",
+        "'NEXTEST_PROFILE=ci'",
+        "'INSTA_UPDATE=no'",
+        "'RUST_LOG=debug'",
+        "'RUST_BACKTRACE=1'",
+    ] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+    assert!(!text.contains("other"), "{text}");
+}
+
+/// D-068: a variable that the client lacks keeps the value of the host.
+#[test]
+fn the_test_variables_of_the_host_are_never_cleared() {
+    let text = script_with(&[("JJ_USER", "someone")]);
+    for name in ["JJ_", "NEXTEST_", "INSTA_", "RUST_LOG", "RUST_BACKTRACE"] {
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.contains("unset") && line.contains(name)),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_project_adds_names_and_prefixes_to_the_forwarded_variables() {
+    let text = script_with(&[
+        (
+            "CARGO_OFFLOAD_FORWARD_ENV",
+            "SPANNER_EMULATOR_HOST, MY_*\nCARGO_*",
+        ),
+        ("SPANNER_EMULATOR_HOST", "localhost:9010"),
+        ("SPANNER_EMULATOR_HOST_2", "other"),
+        ("MY_FLAG", "yes"),
+        ("CARGO_BUILD_JOBS", "3"),
+        // The tool gives these to remote Cargo itself.
+        ("CARGO_HOME", "other"),
+        ("CARGO_TERM_COLOR", "other"),
+        ("UNRELATED", "other"),
+    ]);
+    for word in [
+        "'SPANNER_EMULATOR_HOST=localhost:9010'",
+        "'MY_FLAG=yes'",
+        "'CARGO_BUILD_JOBS=3'",
+    ] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+    assert!(!text.contains("other"), "{text}");
+    assert!(!text.contains("CARGO_OFFLOAD_FORWARD_ENV"), "{text}");
+}
+
+#[test]
+fn a_bad_forwarding_pattern_is_rejected() {
+    for pattern in ["*", "A*B", "A=b", "MY_**"] {
+        let error =
+            CargoBuildEnv::from_env([("CARGO_OFFLOAD_FORWARD_ENV", pattern)]).expect_err(pattern);
+        let message = error.to_string();
+        assert!(message.contains("CARGO_OFFLOAD_FORWARD_ENV"), "{message}");
+    }
+}
