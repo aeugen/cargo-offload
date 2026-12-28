@@ -133,6 +133,14 @@ impl SshSession {
 
     /// The host of the connection.
     #[inline]
+    /// A call that runs `command_line` in the login shell of the host,
+    /// without agent forwarding.
+    pub fn remote_command(&self, command_line: &str) -> Command {
+        let mut command = self.ssh(SshCall::Transfer);
+        command.arg(command_line).stdin(Stdio::null());
+        command
+    }
+
     pub fn host(&self) -> &Host {
         &self.host
     }

@@ -33,6 +33,7 @@
 //! - [`limits`] holds the agreed limits of the transport, the dashboard,
 //!   and the rustup download.
 
+mod cargo_config;
 pub mod dashboard;
 pub mod limits;
 mod local_copy;
@@ -45,6 +46,7 @@ mod sync;
 mod transport;
 mod workspace_key;
 
+pub use cargo_config::{ConfigFile, ConfigSettings, config_settings};
 pub use local_copy::{
     ContentHash, CopyDecision, FileStamp, IndexEntry, IndexError, ManifestFile, ManifestScope,
     SiblingSources, SourceFile, UnixNanos, WorktreeIndex,

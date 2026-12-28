@@ -129,6 +129,12 @@ mbx links `target` in each work tree to a managed folder under its cache folder.
 - When the dev shell provides mbx, the remote host uses the same mbx version, so cache keys match.
 - `+toolchain` arguments are refused in Nix mode. The flake owns the toolchain.
 
+## Configuration of this machine
+
+Remote Cargo does not read `~/.cargo/config.toml` or other configuration files outside the worktree. The client sends the settings of them that change fingerprints as variables: `build.incremental`, `build.rustflags`, the `linker` and `rustflags` of a `target.<triple>`, and `profile.*`. It reads nothing else, so no `[env]` value and no token leaves the machine. A setting that the worktree or the local environment also has keeps the local precedence (D-066).
+
+A linker under `/nix/store` that the host lacks is copied there as a derivation and realised, as the dev shell is. When the host cannot have the linker, a warning says so and the host uses its own; local Cargo then builds again after the sync.
+
 ## Compiler cache
 
 A dev shell that sets `RUSTC_WRAPPER` to `sccache` gets an `sccache` server for each call (D-062), in both modes. The server inherits the `TMPDIR` and the mount namespace of the call that starts it, so it must not serve another call. The call sets `SCCACHE_SERVER_UDS` to a socket in a new folder of `/var/tmp`, which overrides the value of the shell hook. After Cargo ends, a detached process waits 60 s, so the writes to remote cache levels can end, then stops the server and removes the folder. The wait is part of no call.

@@ -831,6 +831,49 @@ fn rustc_sees_the_cargo_variables_of_the_client() {
     assert_ne!(first, second);
 }
 
+/// The client reads this setting from a file, so its rustc does not have it
+/// in the environment, and `sccache` would hash it.
+#[test]
+fn rustc_sees_no_variable_that_came_from_a_configuration_file() {
+    let fixture = Fixture::new();
+    let build_env = CargoBuildEnv::default()
+        .with_config([("CARGO_PROFILE_DEV_LTO", "thin")])
+        .expect("file settings");
+
+    let shim = fixture.root.join("shim");
+    let cargo_sees = with_compiler_cache(
+        sh(
+            r#"echo "cargo: $CARGO_PROFILE_DEV_LTO"; exec "$RUSTC_WRAPPER" rustc"#,
+            &[],
+        ),
+        &build_env,
+    );
+    fs::write(
+        &shim,
+        "#!/usr/bin/env bash\n[ \"$1\" = rustc ] && echo \"rustc: ${CARGO_PROFILE_DEV_LTO-unset}\"\nexit 0\n",
+    )
+    .expect("write fake");
+    fs::create_dir_all(fixture.root.join("bin2")).expect("bin");
+    let sccache = fixture.root.join("bin2/sccache");
+    fs::rename(&shim, &sccache).expect("rename");
+    fs::set_permissions(&sccache, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+    let prefix = ScriptCommand::new(word("env"))
+        .arg(word(&format!("HOME={}", fixture.root.display())))
+        .arg(word(&format!("RUSTC_WRAPPER={}", sccache.display())));
+    let ticks = fixture.ticks("ticks");
+    let script = fixture
+        .builder(cargo_sees)
+        .cargo_build_env(build_env)
+        .command_prefix(prefix)
+        .watchdog_tick(ticks.command())
+        .build();
+
+    let (output, status) = Call::start(&script).finish();
+
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.ends_with("cargo: thin\nrustc: unset\n"), "{output}");
+}
+
 /// How a script with three cleanups ends.
 enum End {
     /// The command runs and exits with 7.

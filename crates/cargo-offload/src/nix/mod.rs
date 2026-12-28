@@ -199,6 +199,23 @@ impl NixCli {
         Command::new(&self.program)
     }
 
+    /// The derivation that built the store path `path`.
+    pub fn derivation_of(&self, path: &str) -> Result<StoreDerivation, NixError> {
+        const ACTION: &str = "find the derivation of a store path";
+        let output = self
+            .command()
+            .args(["path-info", "--derivation"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|source| NixError::Spawn {
+                action: ACTION,
+                source,
+            })?;
+        let stdout = succeeded(ACTION, output)?;
+        parse_line(ACTION, &stdout, |line| StoreDerivation::parse(line).ok())
+    }
+
     /// Copies `drv` and its build-time closure of derivations to the remote
     /// host with `nix copy --derivation`, over the shared SSH connection
     /// (`docs/environment.md`, section "Realisation on the remote host").

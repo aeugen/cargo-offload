@@ -136,3 +136,50 @@ fn the_sccache_key_settings_of_the_client_go_to_remote_cargo() {
     // The cache itself belongs to the host: its bucket and login differ.
     assert!(!CargoBuildEnv::forwards("SCCACHE_GCS_BUCKET"));
 }
+
+/// Local Cargo reads these from the environment too, so remote Cargo must
+/// see them (D-066).
+#[test]
+fn the_local_compiler_flags_and_linkers_go_to_remote_cargo() {
+    for name in [
+        "RUSTFLAGS",
+        "CARGO_BUILD_RUSTFLAGS",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+    ] {
+        assert!(CargoBuildEnv::forwards(name), "{name}");
+    }
+    for name in [
+        "CARGO_TARGET_DIR",
+        "CARGO_TARGET_X_RUNNER",
+        "CARGO_BUILD_JOBS",
+        "CARGO_REGISTRY_TOKEN",
+    ] {
+        assert!(!CargoBuildEnv::forwards(name), "{name}");
+    }
+}
+
+#[test]
+fn configuration_settings_go_behind_the_local_environment() {
+    let env = CargoBuildEnv::from_env([
+        ("CARGO_PROFILE_DEV_LTO", "fat"),
+        ("CARGO_BUILD_RUSTFLAGS", "-local"),
+    ])
+    .expect("local settings")
+    .with_config([
+        ("CARGO_PROFILE_DEV_LTO", "thin"),
+        ("CARGO_PROFILE_DEV_DEBUG", "1"),
+        ("CARGO_BUILD_RUSTFLAGS", "-file"),
+    ])
+    .expect("file settings");
+    let text = builder().cargo_build_env(env).build();
+    let text = text.as_str();
+    // Cargo adds the list of the environment after the list of the files.
+    assert!(
+        text.contains("'CARGO_BUILD_RUSTFLAGS=-file -local'"),
+        "{text}"
+    );
+    assert!(text.contains("'CARGO_PROFILE_DEV_LTO=fat'"), "{text}");
+    assert!(!text.contains("thin"), "{text}");
+    assert!(text.contains("'CARGO_PROFILE_DEV_DEBUG=1'"), "{text}");
+}

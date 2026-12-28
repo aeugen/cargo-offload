@@ -3,6 +3,7 @@
 //! `cargo offload`: run Cargo on a remote host and continue locally.
 
 mod cargo_command;
+mod cargo_config;
 mod cli;
 mod dashboard;
 mod doctor;

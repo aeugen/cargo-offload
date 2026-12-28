@@ -11,6 +11,7 @@
 mod check_lane;
 mod dev_shell;
 mod error;
+mod linker;
 mod local_copy;
 mod local_run;
 mod paths;
@@ -30,10 +31,10 @@ use std::{
 };
 
 use offload_core::{
-    CallTime, CargoBuildEnv, ClientId, Housekeeping, MARKER_NONCE_LEN, ManifestScope, NixSteps,
-    PathMethod, PlainSteps, ProgressWidth, RemoteScript, Repair, ReportMarker, RepositoryKey,
-    ScriptCommand, ScriptStep, ShellWord, SourceSync, TargetArgs, TargetReport, TargetReportStep,
-    WorktreeKey,
+    CallTime, CargoBuildEnv, ClientId, ConfigSettings, Housekeeping, MARKER_NONCE_LEN,
+    ManifestScope, NixSteps, PathMethod, PlainSteps, ProgressWidth, RemoteScript, Repair,
+    ReportMarker, RepositoryKey, ScriptCommand, ScriptStep, ShellWord, SourceSync, TargetArgs,
+    TargetReport, TargetReportStep, WorktreeKey,
     dashboard::{Phase, Transfer},
     with_compiler_cache,
 };
@@ -58,6 +59,7 @@ pub use self::{
     target::{LocalTarget, TargetCreation},
 };
 use crate::{
+    cargo_config,
     cli::{CargoRequest, Host, TargetSyncPolicy},
     dashboard::{CallInfo, Publisher},
     local_state::{load_or_create_client_id, random_bytes, state_dir},
@@ -173,7 +175,8 @@ fn run_remote(
         None => request,
     };
     let client = load_or_create_client_id(&local.state_dir)?;
-    let command = CargoCommand::new(
+    let config = cargo_config::discover(current_dir, &local.cargo_home, repository.worktree());
+    let mut command = CargoCommand::new(
         repository,
         current_dir,
         local,
@@ -198,6 +201,7 @@ fn run_remote(
     }
 
     let nix = NixCli::default();
+    command.add_config(config, &session, &nix)?;
     let remote = SshRemote {
         session: &session,
         nix: &nix,
@@ -438,10 +442,7 @@ impl CargoCommand {
             local_cargo: local.cargo.clone(),
             current_dir: current_dir.to_path_buf(),
             relative: relative.to_owned(),
-            cargo: with_compiler_cache(
-                ScriptCommand::new(fixed_word("cargo")).args(words),
-                &local.build_env,
-            ),
+            cargo: ScriptCommand::new(fixed_word("cargo")).args(words),
             target_args,
             progress,
             build_env: local.build_env.clone(),
@@ -449,6 +450,29 @@ impl CargoCommand {
             local_system: local.system.clone(),
             target_policy: request.target_policy(),
         })
+    }
+
+    /// Adds the settings of the configuration files of this machine, after
+    /// the linkers that they name are on the host (D-066).
+    pub(super) fn add_config(
+        &mut self,
+        config: ConfigSettings,
+        session: &SshSession,
+        nix: &NixCli,
+    ) -> Result<(), CargoError> {
+        let (vars, missing) = cargo_config::available_linkers(
+            config.vars,
+            |path| linker::host_has(session, path),
+            |path| linker::provide(session, nix, path),
+        );
+        for warning in config.warnings.iter().chain(&missing) {
+            eprintln!("cargo-offload: {warning}");
+        }
+        self.build_env = self.build_env.clone().with_config(
+            vars.iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )?;
+        Ok(())
     }
 
     /// Runs the command on `remote` in the environment of the project for
@@ -662,7 +686,7 @@ impl CargoCommand {
         let builder = RemoteScript::builder(
             self.sync.workspace(),
             self.work_dir.clone(),
-            self.cargo.clone(),
+            with_compiler_cache(self.cargo.clone(), &self.build_env),
         );
         let builder = self
             .sync

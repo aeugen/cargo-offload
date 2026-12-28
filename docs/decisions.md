@@ -587,3 +587,11 @@ This file records the decisions of the user, with the reason and the history of 
 - Rationale: The mount namespace of the setup belongs to the outer user namespace, so after the return to the remote user, `fusermount3` failed with `Operation not permitted`, also when it is setuid: root has no mapping there.
 - Consequences/constraints: The command differs from a local one: it has `CAP_SYS_ADMIN` in its namespaces, and its mounts are visible only inside the call and end with it. A host where `setpriv` fails in the namespace gets the direct method.
 - Owning architecture section: [Same paths](target-sync.md#same-paths)
+
+**D-066 - Send the build settings of the Cargo configuration**
+- Status: Accepted
+- Decision: The client reads the configuration files that local Cargo reads, and sends as variables `build.incremental`, `build.rustflags`, the `linker` and `rustflags` of each `target.<triple>`, and the `profile.*` settings of the files outside the worktree. It also forwards a local `RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, and `CARGO_TARGET_<TRIPLE>_LINKER` and `_RUSTFLAGS`. A linker of the Nix store that the host lacks is realised there from its derivation, with a root under `~/.cache/cargo-offload/linkers/`.
+- Alternatives considered: Copy the file: it can hold tokens in `[env]` and `[registries]`. `cargo config get`: it needs a nightly Cargo.
+- Rationale: These settings change the fingerprints, so without them local Cargo builds everything again after the sync.
+- Consequences/constraints: No other table is read. `target.'cfg(...)'` tables, `profile.*.package`, and a flag with a space only give a warning. With a linker in the configuration, each call asks the host once whether it has it. When the worktree and an outer file both set a list of flags, their order can differ from the local one.
+- Owning architecture section: [Configuration of this machine](environment.md#configuration-of-this-machine)

@@ -6,6 +6,7 @@
 //! as a [`ShellWord`]; the fixed parts below hold no value of the caller.
 
 use std::{
+    collections::BTreeMap,
     error::Error,
     ffi::OsString,
     fmt::{self, Display, Formatter},
@@ -43,6 +44,9 @@ fn is_fish_safe(command: &str) -> bool {
 const CARGO_BUILD_SETTING_NAMES: [&str; 2] = ["CI", "CARGO_INCREMENTAL"];
 const CARGO_PROFILE_SETTING_PREFIX: &str = "CARGO_PROFILE_";
 
+/// The compiler flags that Cargo also reads from the environment (D-066).
+const COMPILER_SETTING_NAMES: [&str; 2] = ["RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"];
+
 /// The settings of `sccache` that decide its keys (D-063).
 const SCCACHE_KEY_SETTING_NAMES: [&str; 2] =
     ["SCCACHE_BASEDIRS", "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"];
@@ -63,6 +67,11 @@ pub struct CargoBuildEnv {
     assignments: Vec<ShellWord>,
     /// The local values of [`RUSTC_HIDDEN_NAMES`], as `NAME=value` words.
     rustc: Vec<ShellWord>,
+    /// The local values behind `assignments`, by name.
+    values: BTreeMap<String, String>,
+    /// The variables that only configuration files set, so local rustc does
+    /// not have them.
+    from_config: Vec<String>,
 }
 
 impl CargoBuildEnv {
@@ -91,16 +100,52 @@ impl CargoBuildEnv {
             })
             .collect();
         values.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        let (mut assignments, mut rustc) = (Vec::new(), Vec::new());
+        let mut build_env = Self::default();
         for (name, value) in values {
-            let words = if Self::forwards(&name) {
-                &mut assignments
+            let word = Self::word(name.clone(), &value)?;
+            if Self::forwards(&name) {
+                build_env.assignments.push(word);
+                // `word` checked that the value is UTF-8.
+                build_env
+                    .values
+                    .insert(name, value.to_string_lossy().into_owned());
             } else {
-                &mut rustc
-            };
-            words.push(Self::word(name, &value)?);
+                build_env.rustc.push(word);
+            }
         }
-        Ok(Self { assignments, rustc })
+        Ok(build_env)
+    }
+
+    /// Adds the settings of configuration files (D-066). A variable of the
+    /// local environment wins over them, except for a list of flags, where
+    /// Cargo puts the flags of the environment after those of the files.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_env`](Self::from_env).
+    pub fn with_config<'a>(
+        mut self,
+        config: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, CargoBuildEnvError> {
+        for (name, value) in config {
+            match self.values.get(name) {
+                None => {
+                    self.from_config.push(name.to_owned());
+                    self.values.insert(name.to_owned(), value.to_owned());
+                }
+                Some(local) if name.ends_with("RUSTFLAGS") => {
+                    let joined = format!("{value} {local}");
+                    self.values.insert(name.to_owned(), joined);
+                }
+                Some(_) => {}
+            }
+        }
+        self.assignments = self
+            .values
+            .iter()
+            .map(|(name, value)| Self::word(name.clone(), &OsString::from(value)))
+            .collect::<Result<_, _>>()?;
+        Ok(self)
     }
 
     fn word(name: String, value: &OsString) -> Result<ShellWord, CargoBuildEnvError> {
@@ -122,7 +167,8 @@ impl CargoBuildEnv {
     /// the local values, and runs the compiler cache of `$OFFLOAD_SCCACHE`.
     pub(super) fn rustc_shim(&self) -> String {
         let mut text = String::from("#!/usr/bin/env bash\nunset");
-        for name in RUSTC_HIDDEN_NAMES {
+        let from_config = self.from_config.iter().map(String::as_str);
+        for name in RUSTC_HIDDEN_NAMES.into_iter().chain(from_config) {
             text.push(' ');
             text.push_str(name);
         }
@@ -143,6 +189,10 @@ impl CargoBuildEnv {
         CARGO_BUILD_SETTING_NAMES.contains(&name)
             || SCCACHE_KEY_SETTING_NAMES.contains(&name)
             || name.starts_with(CARGO_PROFILE_SETTING_PREFIX)
+            || COMPILER_SETTING_NAMES.contains(&name)
+            || name
+                .strip_prefix("CARGO_TARGET_")
+                .is_some_and(|rest| rest.ends_with("_LINKER") || rest.ends_with("_RUSTFLAGS"))
     }
 
     /// Clears settings inherited from the remote login environment. The
