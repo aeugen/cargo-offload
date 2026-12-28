@@ -60,7 +60,7 @@ use crate::{
     cli::{CargoRequest, Host, TargetSyncPolicy},
     dashboard::{CallInfo, Publisher},
     local_state::{load_or_create_client_id, random_bytes, state_dir},
-    nix::{EnvMode, NixCli, NixState, NixSystem},
+    nix::{EnvMode, FLAKE_VARIABLE, FlakeRef, NixCli, NixState, NixSystem},
     plain::{RustupPrompt, toolchain_source},
     runner::{self, CallOutput, LocalStreams, RunOutcome, local_progress_width},
     ssh_session::SshSession,
@@ -108,6 +108,7 @@ pub fn run(host: Host, request: CargoRequest) -> Result<u8, CargoError> {
         system: NixSystem::local(),
         target_creation: TargetCreation::from_mbx_target_dir(env::var_os("MBX_TARGET_DIR")),
         build_env: CargoBuildEnv::from_env(env::vars_os())?,
+        flake: FlakeRef::from_env(env::var_os(FLAKE_VARIABLE))?,
         cargo,
     };
 
@@ -249,6 +250,8 @@ pub struct LocalContext {
     pub target_creation: TargetCreation,
     /// The local build settings that remote Cargo sees (D-059).
     pub build_env: CargoBuildEnv,
+    /// The flake and dev shell of `CARGO_OFFLOAD_FLAKE` (D-061).
+    pub flake: Option<FlakeRef>,
     /// The local Cargo, which finds the path dependencies outside the
     /// worktree with `cargo metadata`.
     pub cargo: OsString,
@@ -355,7 +358,7 @@ impl CargoCommand {
     ) -> Result<Self, CargoError> {
         let args = request.args();
         EnvMode::check_cargo_args(args)?;
-        let mode = EnvMode::detect(repository.worktree())?;
+        let mode = EnvMode::detect(repository.worktree(), local.flake.as_ref())?;
 
         let relative = current_dir
             .strip_prefix(repository.worktree())

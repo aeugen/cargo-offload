@@ -375,6 +375,7 @@ fi
             system: local_system,
             target_creation: TargetCreation::Plain,
             build_env: CargoBuildEnv::default(),
+            flake: None,
             cargo: self.path("lcargo").into_os_string(),
         };
         let request = CargoRequest::new(args.to_vec(), false);

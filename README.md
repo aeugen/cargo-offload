@@ -68,7 +68,7 @@ flowchart LR
 
 The snapshot includes tracked files, even those that an ignore rule matches, and untracked files that git does not ignore, with uncommitted changes. It does not change your git index or refs. The host receives only the git objects that it does not have yet.
 
-A project with a top-level `flake.nix` runs Cargo in the default dev shell of the flake. A project without a flake uses rustup and the toolchain of `rust-toolchain.toml` or `rust-toolchain`.
+`CARGO_OFFLOAD_FLAKE=<flake ref>[#<shell name>]` runs Cargo in that dev shell instead, for example of a team flake outside the repository. Otherwise, a project with a top-level `flake.nix` runs Cargo in the default dev shell of the flake. A project without a flake uses rustup and the toolchain of `rust-toolchain.toml` or `rust-toolchain`.
 
 Remote Cargo receives the local values of `CI`, `CARGO_INCREMENTAL`, and every `CARGO_PROFILE_*` variable. Names that are unset locally are cleared from the remote login environment, so Cargo computes the same build settings on both sides.
 

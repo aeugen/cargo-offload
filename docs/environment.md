@@ -6,12 +6,19 @@ The project selects the mode (D-003). The tool never changes the mode silently.
 
 | Project | Mode |
 |---|---|
+| `CARGO_OFFLOAD_FLAKE` set | Nix mode with that flake and shell |
 | `flake.nix` at the workspace root | Nix mode |
 | No `flake.nix` | Plain mode |
 
+### Another flake or shell
+
+`CARGO_OFFLOAD_FLAKE=<flake ref>[#<shell name>]` selects a flake and a dev shell that are not the default shell of the project, for example a team environment outside the repository: `path:/path/to/env#rust` (D-061). The shell name defaults to `default`. A relative reference starts at the workspace root.
+
+The client evaluates it with `--impure`, so the flake can read the local environment (`builtins.getEnv`). Nix does not cache impure evaluations, so each call pays one evaluation; it runs beside the remote call. The remote host gets only the derivation and evaluates nothing. The environment of the local process is therefore not the environment of the remote shell hook.
+
 ## Nix mode
 
-The remote host runs Cargo inside the default dev shell of the project flake.
+The remote host runs Cargo inside the dev shell: the default shell of the project flake, or the one of `CARGO_OFFLOAD_FLAKE`.
 
 ### Remote system
 

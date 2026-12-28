@@ -52,24 +52,74 @@ fn fake_nix(dir: &Path, body: &str) -> (NixCli, PathBuf) {
 fn flake_at_the_workspace_root_selects_nix_mode() {
     let root = TempDir::new().expect("temp dir");
     assert_eq!(
-        EnvMode::detect(root.path()).expect("detect"),
+        EnvMode::detect(root.path(), None).expect("detect"),
         EnvMode::Plain
     );
 
     fs::create_dir(root.path().join("flake.nix")).expect("folder");
     assert_eq!(
-        EnvMode::detect(root.path()).expect("detect"),
+        EnvMode::detect(root.path(), None).expect("detect"),
         EnvMode::Plain
     );
 
     fs::remove_dir(root.path().join("flake.nix")).expect("remove");
     fs::write(root.path().join("flake.nix"), "{ }").expect("flake");
     assert_eq!(
-        EnvMode::detect(root.path()).expect("detect"),
+        EnvMode::detect(root.path(), None).expect("detect"),
         EnvMode::Nix(Flake {
-            root: root.path().to_path_buf()
+            root: root.path().to_path_buf(),
+            reference: None,
         })
     );
+}
+
+#[test]
+fn a_flake_setting_selects_nix_mode_without_a_flake_file() {
+    let root = TempDir::new().expect("temp dir");
+    let reference = FlakeRef::parse("path:/srv/tools#backend").expect("parse");
+    assert_eq!(
+        EnvMode::detect(root.path(), Some(&reference)).expect("detect"),
+        EnvMode::Nix(Flake {
+            root: root.path().to_path_buf(),
+            reference: Some(reference),
+        })
+    );
+}
+
+#[test]
+fn a_flake_setting_names_the_flake_and_optionally_the_shell() {
+    let dir = TempDir::new().expect("temp dir");
+    let (nix, log) = fake_nix(dir.path(), &format!("echo '{DRV}'\n"));
+    for (setting, installable) in [
+        (
+            "path:/srv/tools#backend",
+            "path:/srv/tools#devShells.x86_64-linux.backend",
+        ),
+        (
+            "git+https://example.org/env?dir=shells",
+            "git+https://example.org/env?dir=shells#devShells.x86_64-linux.default",
+        ),
+    ] {
+        fs::write(&log, "").expect("clear log");
+        let flake = Flake {
+            root: dir.path().to_path_buf(),
+            reference: Some(FlakeRef::parse(setting).expect("parse")),
+        };
+        flake
+            .evaluate(&nix, &system("x86_64-linux"))
+            .expect("evaluate");
+        // The team shells read the environment (`builtins.getEnv`), so the
+        // evaluation is impure.
+        let line = format!("args=path-info --derivation --impure {installable}\n");
+        assert!(fs::read_to_string(&log).expect("log").starts_with(&line));
+    }
+}
+
+#[test]
+fn a_flake_setting_without_a_flake_or_with_an_empty_shell_is_refused() {
+    for setting in ["", "#backend", "path:/x#", "path:/x#a#b"] {
+        assert!(FlakeRef::parse(setting).is_err(), "{setting:?}");
+    }
 }
 
 #[test]
@@ -107,6 +157,7 @@ fn evaluate_runs_path_info_in_the_workspace_root() {
     let (nix, log) = fake_nix(dir.path(), &format!("echo '{DRV}'\n"));
     let flake = Flake {
         root: dir.path().to_path_buf(),
+        reference: None,
     };
 
     let drv = flake
@@ -129,6 +180,7 @@ fn failed_evaluation_keeps_the_nix_error() {
     let (nix, _) = fake_nix(dir.path(), "echo 'error: syntax error' >&2\nexit 1\n");
     let flake = Flake {
         root: dir.path().to_path_buf(),
+        reference: None,
     };
 
     let error = flake

@@ -17,7 +17,7 @@ use super::checks::{EnvCheck, LocalFacts, LocalTool, MbxFacts, Project};
 use crate::{
     cargo_command::{LocalTarget, TargetCreation, local_rustup_home},
     local_state::{load_or_create_client_id, state_dir},
-    nix::{EnvMode, NixSystem},
+    nix::{EnvMode, FLAKE_VARIABLE, FlakeRef, NixSystem},
     sync::snapshot::Repository,
 };
 
@@ -32,9 +32,12 @@ const MBX_LAUNCHER_ROOT: &str = ".mbx-launcher-root";
 /// current folder when it lies in one.
 pub fn gather(current_dir: &Path) -> (LocalFacts, Option<PathBuf>) {
     let repository = repository(current_dir, || Command::new("git"));
-    let mode = repository
-        .as_ref()
-        .and_then(|repository| EnvMode::detect(repository.worktree()).ok());
+    let mode = repository.as_ref().and_then(|repository| {
+        let flake = FlakeRef::from_env(env::var_os(FLAKE_VARIABLE))
+            .map_err(|error| eprintln!("error: {error}"))
+            .ok()?;
+        EnvMode::detect(repository.worktree(), flake.as_ref()).ok()
+    });
     let mut tools = vec![
         (LocalTool::Git, tool_state("git", "--version")),
         (LocalTool::Rsync, tool_state("rsync", "--version")),

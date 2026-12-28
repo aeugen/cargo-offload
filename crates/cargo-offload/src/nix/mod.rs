@@ -25,6 +25,11 @@ use crate::{
 };
 
 const FLAKE_FILE: &str = "flake.nix";
+const DEFAULT_SHELL: &str = "default";
+
+/// The variable that names a flake and dev shell other than the default
+/// shell of the project flake (D-061).
+pub const FLAKE_VARIABLE: &str = "CARGO_OFFLOAD_FLAKE";
 const STATE_HEADER: &str = "cargo-offload nix state 1";
 
 /// Folder of the cached remote systems in the local state folder: one file
@@ -35,24 +40,68 @@ const SYSTEM_DIR: &str = "nix-system";
 /// folder: one file for each worktree and remote system.
 const DERIVATION_DIR: &str = "nix-drv";
 
+/// A flake and a dev shell of it, from [`FLAKE_VARIABLE`]:
+/// `<flake ref>` or `<flake ref>#<shell name>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlakeRef {
+    flake: String,
+    shell: String,
+}
+
+impl FlakeRef {
+    /// Checks a setting. A setting that cannot name a shell is an error and
+    /// not ignored: the call would build in another environment than the
+    /// user asked for.
+    pub fn parse(setting: &str) -> Result<Self, NixError> {
+        let (flake, shell) = setting.split_once('#').unwrap_or((setting, DEFAULT_SHELL));
+        if flake.is_empty() || shell.is_empty() || shell.contains('#') {
+            return Err(NixError::InvalidFlake(setting.to_owned()));
+        }
+        Ok(Self {
+            flake: flake.to_owned(),
+            shell: shell.to_owned(),
+        })
+    }
+
+    /// The setting of this process, if any.
+    pub fn from_env(value: Option<OsString>) -> Result<Option<Self>, NixError> {
+        value
+            .map(|value| {
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| NixError::InvalidFlake(value.to_string_lossy().into_owned()))?;
+                Self::parse(text)
+            })
+            .transpose()
+    }
+}
+
 /// The environment mode of a project (D-003). The project selects it; the
 /// tool never changes it silently.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EnvMode {
-    /// `flake.nix` at the workspace root: Cargo runs in the default dev
-    /// shell of the flake.
+    /// `flake.nix` at the workspace root, or a [`FlakeRef`]: Cargo runs in
+    /// the dev shell.
     Nix(Flake),
     /// No `flake.nix`: Cargo runs through rustup.
     Plain,
 }
 
 impl EnvMode {
-    /// The mode of the workspace at `workspace_root`.
-    pub fn detect(workspace_root: &Path) -> Result<Self, NixError> {
+    /// The mode of the workspace at `workspace_root`. A `reference` selects
+    /// Nix mode whether or not the workspace has a flake.
+    pub fn detect(workspace_root: &Path, reference: Option<&FlakeRef>) -> Result<Self, NixError> {
+        if let Some(reference) = reference {
+            return Ok(Self::Nix(Flake {
+                root: workspace_root.to_path_buf(),
+                reference: Some(reference.clone()),
+            }));
+        }
         let path = workspace_root.join(FLAKE_FILE);
         match fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => Ok(Self::Nix(Flake {
                 root: workspace_root.to_path_buf(),
+                reference: None,
             })),
             Ok(_) => Ok(Self::Plain),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::Plain),
@@ -79,27 +128,38 @@ impl EnvMode {
     }
 }
 
-/// A flake at the root of the local workspace.
+/// The flake of a workspace: `reference`, else the flake at its root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flake {
     root: PathBuf,
+    reference: Option<FlakeRef>,
 }
 
 impl Flake {
-    /// Finds the derivation of `devShells.<system>.default` locally with
+    /// Finds the derivation of the dev shell for `system` locally with
     /// `nix path-info --derivation`, which uses the evaluation cache of Nix.
     /// Evaluation builds nothing, so any `system` works.
     ///
     /// The standard error of Nix is kept and shown only on a failure, so
     /// warnings such as a dirty git tree do not mix with the output of a
     /// call that runs in parallel (D-021).
+    ///
+    /// A [`FlakeRef`] is evaluated with `--impure`, so its shell can read
+    /// the local environment; relative references start at the workspace
+    /// root.
     pub fn evaluate(&self, nix: &NixCli, system: &NixSystem) -> Result<StoreDerivation, NixError> {
         const ACTION: &str = "evaluate the dev shell of the flake";
-        let output = nix
-            .command()
-            .arg("path-info")
-            .arg("--derivation")
-            .arg(format!(".#devShells.{}.default", system.as_str()))
+        let mut command = nix.command();
+        command.arg("path-info").arg("--derivation");
+        let (flake, shell) = match &self.reference {
+            Some(reference) => {
+                command.arg("--impure");
+                (reference.flake.as_str(), reference.shell.as_str())
+            }
+            None => (".", DEFAULT_SHELL),
+        };
+        let output = command
+            .arg(format!("{flake}#devShells.{}.{shell}", system.as_str()))
             .current_dir(&self.root)
             .stdin(Stdio::null())
             .output()
@@ -442,6 +502,8 @@ pub enum NixError {
     },
     /// A local state file holds no valid value.
     CorruptState(PathBuf),
+    /// [`FLAKE_VARIABLE`] names no dev shell.
+    InvalidFlake(String),
     /// A file system call failed.
     Io {
         action: &'static str,
@@ -473,6 +535,10 @@ impl Display for NixError {
                 "the Nix state file {} holds no valid value; delete it",
                 path.display()
             ),
+            Self::InvalidFlake(value) => write!(
+                f,
+                "invalid {FLAKE_VARIABLE} {value:?}: expected <flake ref> or <flake ref>#<shell name>"
+            ),
             Self::Io { action, path, .. } => write!(f, "cannot {action} at {}", path.display()),
         }
     }
@@ -482,7 +548,10 @@ impl Error for NixError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Spawn { source, .. } | Self::Io { source, .. } => Some(source),
-            Self::Failed { .. } | Self::UnexpectedOutput { .. } | Self::CorruptState(_) => None,
+            Self::Failed { .. }
+            | Self::UnexpectedOutput { .. }
+            | Self::CorruptState(_)
+            | Self::InvalidFlake(_) => None,
         }
     }
 }

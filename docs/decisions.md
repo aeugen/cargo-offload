@@ -548,3 +548,11 @@ This file records the decisions of the user, with the reason and the history of 
 - Rationale: The closeout review showed that one call with 60,000 paths fails with "Argument list too long". 128 KiB is far below the Linux limit of about 2 MB and below the 128 KiB limit of older kernels and BSD systems, and one batch still holds about 2,000 paths. The user agreed on 2026-12-01.
 - Consequences/constraints: A path longer than 128 KiB goes into a batch of its own.
 - Owning architecture section: [Timestamps](target-sync.md#timestamps)
+
+**D-061 - A variable selects a flake and dev shell other than the project default**
+- Status: Accepted
+- Decision: `CARGO_OFFLOAD_FLAKE=<flake ref>[#<shell name>]` selects Nix mode with that shell, evaluated with `--impure`. Without it, D-003 is unchanged.
+- Alternatives considered: A command line option, which every call would need to repeat. A file in the repository, which a team environment outside the repository cannot use.
+- Rationale: A team can keep its dev shells in a flake of its own repository, with shells that read the environment.
+- Consequences/constraints: Impure evaluations are not cached by Nix, so each call evaluates once. A new variable per repository belongs in its `.envrc`.
+- Owning architecture section: [Environment](environment.md#another-flake-or-shell)
