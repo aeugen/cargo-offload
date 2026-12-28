@@ -438,7 +438,10 @@ impl CargoCommand {
             local_cargo: local.cargo.clone(),
             current_dir: current_dir.to_path_buf(),
             relative: relative.to_owned(),
-            cargo: with_compiler_cache(ScriptCommand::new(fixed_word("cargo")).args(words)),
+            cargo: with_compiler_cache(
+                ScriptCommand::new(fixed_word("cargo")).args(words),
+                &local.build_env,
+            ),
             target_args,
             progress,
             build_env: local.build_env.clone(),

@@ -21,8 +21,8 @@ use std::{
 };
 
 use offload_core::{
-    BOOTSTRAP_COMMAND, RemoteScript, Repair, ScriptBuilder, ScriptCleanup, ScriptCommand,
-    ScriptStep, ShellWord, with_compiler_cache,
+    BOOTSTRAP_COMMAND, CargoBuildEnv, RemoteScript, Repair, ScriptBuilder, ScriptCleanup,
+    ScriptCommand, ScriptStep, ShellWord, with_compiler_cache,
 };
 use tempfile::TempDir;
 
@@ -660,7 +660,7 @@ fn each_call_runs_and_stops_its_own_compiler_cache_server() {
     let shell = SccacheShell::new(&fixture);
     let ticks = fixture.ticks("ticks");
     let script = fixture
-        .builder(with_compiler_cache(sh(&format!("{COMPILE}; exit 3"), &[])))
+        .builder(cached(sh(&format!("{COMPILE}; exit 3"), &[])))
         .command_prefix(shell.prefix())
         .watchdog_tick(ticks.command())
         .build();
@@ -690,10 +690,7 @@ fn a_stopped_call_stops_its_compiler_cache_server() {
     let shell = SccacheShell::new(&fixture);
     let ticks = fixture.ticks("ticks");
     let script = fixture
-        .builder(with_compiler_cache(sh(
-            &format!("{COMPILE}; exec sleep.real 1000"),
-            &[],
-        )))
+        .builder(cached(sh(&format!("{COMPILE}; exec sleep.real 1000"), &[])))
         .command_prefix(shell.prefix())
         .watchdog_tick(ticks.command())
         .build();
@@ -719,7 +716,7 @@ fn a_dev_shell_without_sccache_keeps_its_environment() {
     let fixture = Fixture::new();
     let ticks = fixture.ticks("ticks");
     let script = fixture
-        .builder(with_compiler_cache(sh(
+        .builder(cached(sh(
             r#"echo "$SCCACHE_SERVER_UDS $RUSTC_WRAPPER""#,
             &[],
         )))
@@ -748,6 +745,90 @@ fn real_tool(tool: &str) -> String {
         .expect("UTF-8 path")
         .trim_end()
         .to_owned()
+}
+
+/// `command` with the compiler cache of a client without local settings.
+fn cached(command: ScriptCommand) -> ScriptCommand {
+    with_compiler_cache(command, &CargoBuildEnv::default())
+}
+
+/// The `CARGO_*` variables that rustc gets from `sccache`, after a call
+/// from a client with the variables `local`, in a remote environment as
+/// the tool and Cargo make it. It also returns the compiler cache that
+/// rustc was run with.
+fn rustc_environment(fixture: &Fixture, local: &[(&str, &str)]) -> (Vec<String>, String) {
+    let bin = fixture.root.join("fake-bin");
+    fs::create_dir_all(&bin).expect("fake bin");
+    let sccache = bin.join("sccache");
+    // bash, not sh: dash drops variables such as `CARGO_BIN_EXE_a-b`.
+    fs::write(
+        &sccache,
+        "#!/usr/bin/env bash\n[ \"$1\" = rustc ] && env | grep '^CARGO' | LC_ALL=C sort\nexit 0\n",
+    )
+    .expect("write fake");
+    fs::set_permissions(&sccache, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+    let path = std::env::var("PATH").expect("PATH names the shell tools");
+    let prefix = ScriptCommand::new(word("env"))
+        .arg(word("-i"))
+        .arg(word(&format!("PATH={path}")))
+        .arg(word(&format!("HOME={}", fixture.root.display())))
+        .arg(word(&format!("RUSTC_WRAPPER={}", sccache.display())));
+    let command = sh(
+        r#"echo "$RUSTC_WRAPPER"; CARGO_PKG_NAME=app exec env 'CARGO_BIN_EXE_a-b=/a-b' "$RUSTC_WRAPPER" rustc"#,
+        &[],
+    );
+    let build_env = CargoBuildEnv::from_env(local.iter().copied()).expect("local settings");
+    let ticks = fixture.ticks(&format!("ticks-{}", local.len()));
+    let script = fixture
+        .builder(with_compiler_cache(command, &build_env))
+        .command_prefix(
+            prefix
+                .arg(word("CARGO_HOME=/remote/.cargo"))
+                .arg(word("CARGO_TERM_COLOR=always"))
+                .arg(word("CARGO_TERM_PROGRESS_WHEN=always"))
+                .arg(word("CARGO_TERM_PROGRESS_WIDTH=100")),
+        )
+        .watchdog_tick(ticks.command())
+        .build();
+    let (output, status) = Call::start(&script).finish();
+    assert_eq!(status.code(), Some(0), "{output}");
+    let mut lines = output.lines().skip(1).map(str::to_owned);
+    let wrapper = lines.next().expect("the compiler cache");
+    (lines.collect(), wrapper)
+}
+
+/// `sccache` hashes every `CARGO_*` variable of a compile, so rustc must
+/// see on the remote host what it sees on the client, or the two never
+/// share a cache entry.
+#[test]
+fn rustc_sees_the_cargo_variables_of_the_client() {
+    let fixture = Fixture::new();
+
+    let (unset, first) = rustc_environment(&fixture, &[]);
+    assert_eq!(unset, ["CARGO_BIN_EXE_a-b=/a-b", "CARGO_PKG_NAME=app"]);
+
+    let (set, second) = rustc_environment(
+        &fixture,
+        &[
+            ("CARGO_HOME", "/home/me/it's cargo"),
+            ("CARGO_TERM_COLOR", "auto"),
+        ],
+    );
+    assert_eq!(
+        set,
+        [
+            "CARGO_BIN_EXE_a-b=/a-b",
+            "CARGO_HOME=/home/me/it's cargo",
+            "CARGO_PKG_NAME=app",
+            "CARGO_TERM_COLOR=auto",
+        ]
+    );
+
+    // A build script can track `RUSTC_WRAPPER`, so the path stays the
+    // same for the same settings.
+    let (_, again) = rustc_environment(&fixture, &[("X", "1"), ("Y", "2"), ("Z", "3")]);
+    assert_eq!(first, again);
+    assert_ne!(first, second);
 }
 
 /// How a script with three cleanups ends.

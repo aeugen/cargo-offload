@@ -125,3 +125,14 @@ fi
     assert_eq!(lock_step(9, "workspace"), expected);
     assert!(builder().build().as_str().contains(expected));
 }
+
+/// `sccache` strips `SCCACHE_BASEDIRS` from the paths of a compile, so both
+/// machines must strip the same folders (D-063).
+#[test]
+fn the_sccache_key_settings_of_the_client_go_to_remote_cargo() {
+    for name in ["SCCACHE_BASEDIRS", "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"] {
+        assert!(CargoBuildEnv::forwards(name), "{name}");
+    }
+    // The cache itself belongs to the host: its bucket and login differ.
+    assert!(!CargoBuildEnv::forwards("SCCACHE_GCS_BUCKET"));
+}

@@ -6,7 +6,12 @@
 //! its call therefore failed the next build. So each call has its own
 //! server on its own socket, and stops it after the call.
 
-use super::{remote_script::ScriptCommand, shell_word::ShellWord};
+use sha2::{Digest, Sha256};
+
+use super::{
+    remote_script::{CargoBuildEnv, ScriptCommand},
+    shell_word::ShellWord,
+};
 use crate::limits::SCCACHE_STOP_GRACE;
 
 /// Run as `sh -c <wrapper> sh <command...>` inside the dev shell and the
@@ -29,6 +34,17 @@ if ! d=$(mktemp -d /var/tmp/cargo-offload-sccache.XXXXXXXX); then
 fi
 SCCACHE_SERVER_UDS=$d/s
 export SCCACHE_SERVER_UDS
+# The same path on each call: build scripts can track RUSTC_WRAPPER.
+shim=$HOME/.cache/cargo-offload/rustc-env/HASH
+if mkdir -p -- "$shim" && printf '%s' SHIM >"$shim/new.$$" && chmod 755 "$shim/new.$$" &&
+  mv -f -- "$shim/new.$$" "$shim/sccache"; then
+  OFFLOAD_SCCACHE=$w
+  export OFFLOAD_SCCACHE
+  RUSTC_WRAPPER=$shim/sccache
+  export RUSTC_WRAPPER
+else
+  echo 'cargo-offload: cannot prepare the compiler cache wrapper; this build shares no cache entries with this machine' >&2
+fi
 stop_server() {
   detach=nohup
   if command -v setsid >/dev/null 2>&1; then detach=setsid; fi
@@ -47,9 +63,18 @@ trap 'exit 143' TERM
 
 /// `command` with a compiler cache of its own: see [`WRAPPER`].
 #[must_use]
-pub fn with_compiler_cache(command: ScriptCommand) -> ScriptCommand {
+pub fn with_compiler_cache(command: ScriptCommand, build_env: &CargoBuildEnv) -> ScriptCommand {
     let word = |text: &str| ShellWord::quote(text).expect("fixed text holds no NUL byte");
-    let wrapper = WRAPPER.replace("GRACE", &SCCACHE_STOP_GRACE.as_secs().to_string());
+    let shim = build_env.rustc_shim();
+    let hash: String = Sha256::digest(shim.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // The shim goes in last, so no placeholder matches inside its values.
+    let wrapper = WRAPPER
+        .replace("GRACE", &SCCACHE_STOP_GRACE.as_secs().to_string())
+        .replace("HASH", &hash)
+        .replace("SHIM", word(&shim).as_str());
     ScriptCommand::new(word("sh"))
         .arg(word("-c"))
         .arg(word(&wrapper))

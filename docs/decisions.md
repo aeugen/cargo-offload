@@ -563,3 +563,11 @@ This file records the decisions of the user, with the reason and the history of 
 - Alternatives considered: One server for all calls: it keeps the `TMPDIR` and the mount namespace of the first call, so the next build fails. A stop right after the call: `sccache` 0.21 writes its remote cache levels in the background after it reports a compile as done, so the last writes are lost. `SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY=all` makes the writes part of the compile, but then a remote level that cannot be checked stops the server from starting.
 - Consequences/constraints: A server of a finished call, and with it the mount namespace of the call, lives for another 60 s. Parallel calls run one server each on the same disk cache.
 - Owning architecture section: [Compiler cache](environment.md#compiler-cache)
+
+**D-063 - Remote rustc sees the `CARGO_*` variables of the client**
+- Status: Accepted
+- Decision: The client forwards `SCCACHE_BASEDIRS` and `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`. With `sccache`, `RUSTC_WRAPPER` of the remote Cargo is a script that removes `CARGO_HOME` and `CARGO_TERM_*`, which the tool sets for Cargo, restores the local values, and runs `sccache`.
+- Alternatives considered: Not setting the variables for Cargo: the path method needs `CARGO_HOME`, and Cargo passes `--color` and `--config` to no external subcommand such as `nextest`. Setting them locally too: the client does not control local Cargo.
+- Rationale: `sccache` 0.21 puts every `CARGO_*` variable of a compile except `CARGO_MAKEFLAGS`, `CARGO_BUILD_*`, `CARGO_REGISTRIES_*`, `CARGO_TARGET_DIR`, and `CARGO_ENCODED_RUSTFLAGS` into the key (`src/compiler/rust.rs`, `generate_hash_key`), so the client and the host shared no entry. Measured: each of `CARGO_HOME`, `CARGO_TERM_COLOR`, and `CARGO_TERM_PROGRESS_WIDTH` alone turns a hit into a miss. The color setting changes no rustc argument: Cargo always asks for colored diagnostics.
+- Consequences/constraints: `RUSTC_WRAPPER` differs between the two machines, so a build script that tracks it makes local Cargo run it again. The script needs bash, because `sh` can drop variables such as `CARGO_BIN_EXE_a-b`. The script stays under `~/.cache/cargo-offload/rustc-env/` on the host.
+- Owning architecture section: [Compiler cache](environment.md#compiler-cache)

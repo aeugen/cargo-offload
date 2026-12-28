@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Leave the target on the host for `check`, `clippy`, `test`, `nextest`, and `bench` by default. These calls still track their units for a later sync; pass `--sync-target` before Cargo's first `--` to download the target for a warm local cache.
 - Run in the default dev shell of a project flake in Nix mode, or through rustup and the project toolchain in plain mode.
 - Run in the flake and dev shell of `CARGO_OFFLOAD_FLAKE` (`<flake ref>[#<shell name>]`) instead, evaluated with `--impure`.
+- Share `sccache` entries between the client and the host: rustc on the host sees the `CARGO_*` variables of the client, and the client sends its `SCCACHE_BASEDIRS`.
 - Run a separate `sccache` server for each call, so a server of an earlier call cannot fail a build.
 - Share remote git objects and Nix dev shells across worktrees. Reuse identical target files from local sibling worktrees.
 - Sync initialized submodules, other nested repositories, and path dependencies outside the worktree, including path patches.

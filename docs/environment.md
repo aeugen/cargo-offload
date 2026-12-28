@@ -133,6 +133,8 @@ mbx links `target` in each work tree to a managed folder under its cache folder.
 
 A dev shell that sets `RUSTC_WRAPPER` to `sccache` gets an `sccache` server for each call (D-062), in both modes. The server inherits the `TMPDIR` and the mount namespace of the call that starts it, so it must not serve another call. The call sets `SCCACHE_SERVER_UDS` to a socket in a new folder of `/var/tmp`, which overrides the value of the shell hook. After Cargo ends, a detached process waits 60 s, so the writes to remote cache levels can end, then stops the server and removes the folder. The wait is part of no call.
 
+`sccache` puts the `CARGO_*` variables of a compile into the cache key, so both machines must give rustc the same ones (D-063). The client forwards `SCCACHE_BASEDIRS` and `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS` when it has them, and the remote `RUSTC_WRAPPER` is a script that removes `CARGO_HOME` and `CARGO_TERM_*`, restores the local values, and runs `sccache`. The paths already match through the [same paths](target-sync.md#same-paths) method; the base folders let people with other user names share entries too.
+
 The call detects `sccache` by the name of `RUSTC_WRAPPER`. A wrapper that a Cargo configuration file sets is not detected.
 
 ## Plain mode

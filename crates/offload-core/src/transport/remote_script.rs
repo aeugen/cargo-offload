@@ -43,16 +43,33 @@ fn is_fish_safe(command: &str) -> bool {
 const CARGO_BUILD_SETTING_NAMES: [&str; 2] = ["CI", "CARGO_INCREMENTAL"];
 const CARGO_PROFILE_SETTING_PREFIX: &str = "CARGO_PROFILE_";
 
+/// The settings of `sccache` that decide its keys (D-063).
+const SCCACHE_KEY_SETTING_NAMES: [&str; 2] =
+    ["SCCACHE_BASEDIRS", "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"];
+
+/// The `CARGO_*` variables that the tool or the remote path method set for
+/// remote Cargo, and that rustc would then see (D-063).
+const RUSTC_HIDDEN_NAMES: [&str; 4] = [
+    "CARGO_HOME",
+    "CARGO_TERM_COLOR",
+    "CARGO_TERM_PROGRESS_WHEN",
+    "CARGO_TERM_PROGRESS_WIDTH",
+];
+
 /// The local Cargo build settings of D-059, quoted for every remote Cargo
 /// call of a script.
 #[derive(Clone, Debug, Default)]
 pub struct CargoBuildEnv {
     assignments: Vec<ShellWord>,
+    /// The local values of [`RUSTC_HIDDEN_NAMES`], as `NAME=value` words.
+    rustc: Vec<ShellWord>,
 }
 
 impl CargoBuildEnv {
-    /// Collects `CI`, `CARGO_INCREMENTAL`, and every `CARGO_PROFILE_*`
-    /// variable from `env`, in order of their names.
+    /// Collects `CI`, `CARGO_INCREMENTAL`, every `CARGO_PROFILE_*`
+    /// variable, and the `sccache` key settings from `env`, in order of
+    /// their names, and what local rustc sees of the variables that the
+    /// remote side sets (D-063).
     ///
     /// # Errors
     ///
@@ -69,36 +86,63 @@ impl CargoBuildEnv {
             .filter_map(|(name, value)| {
                 let name = name.into();
                 let name = name.to_str()?;
-                Self::forwards(name).then(|| (name.to_owned(), value.into()))
+                (Self::forwards(name) || RUSTC_HIDDEN_NAMES.contains(&name))
+                    .then(|| (name.to_owned(), value.into()))
             })
             .collect();
         values.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        let assignments = values
-            .into_iter()
-            .map(|(name, value)| {
-                let value = value.to_str().ok_or_else(|| CargoBuildEnvError::Quote {
-                    variable: name.clone(),
-                    source: QuoteError::NotUtf8,
-                })?;
-                if value.chars().any(char::is_control) {
-                    return Err(CargoBuildEnvError::Control { variable: name });
-                }
-                ShellWord::quote(&format!("{name}={value}")).map_err(|source| {
-                    CargoBuildEnvError::Quote {
-                        variable: name,
-                        source,
-                    }
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self { assignments })
+        let (mut assignments, mut rustc) = (Vec::new(), Vec::new());
+        for (name, value) in values {
+            let words = if Self::forwards(&name) {
+                &mut assignments
+            } else {
+                &mut rustc
+            };
+            words.push(Self::word(name, &value)?);
+        }
+        Ok(Self { assignments, rustc })
+    }
+
+    fn word(name: String, value: &OsString) -> Result<ShellWord, CargoBuildEnvError> {
+        let value = value.to_str().ok_or_else(|| CargoBuildEnvError::Quote {
+            variable: name.clone(),
+            source: QuoteError::NotUtf8,
+        })?;
+        if value.chars().any(char::is_control) {
+            return Err(CargoBuildEnvError::Control { variable: name });
+        }
+        ShellWord::quote(&format!("{name}={value}")).map_err(|source| CargoBuildEnvError::Quote {
+            variable: name,
+            source,
+        })
+    }
+
+    /// The script that `sccache` runs as, which gives rustc the variables
+    /// of the client: it drops those that the remote side sets, restores
+    /// the local values, and runs the compiler cache of `$OFFLOAD_SCCACHE`.
+    pub(super) fn rustc_shim(&self) -> String {
+        let mut text = String::from("#!/usr/bin/env bash\nunset");
+        for name in RUSTC_HIDDEN_NAMES {
+            text.push(' ');
+            text.push_str(name);
+        }
+        text.push('\n');
+        for word in &self.rustc {
+            text.push_str("export ");
+            text.push_str(word.as_str());
+            text.push('\n');
+        }
+        text.push_str("exec \"$OFFLOAD_SCCACHE\" \"$@\"\n");
+        text
     }
 
     /// Whether D-059 forwards the variable `name` instead of warning about
     /// it as a differing tracked variable of D-046.
     #[must_use]
     pub fn forwards(name: &str) -> bool {
-        CARGO_BUILD_SETTING_NAMES.contains(&name) || name.starts_with(CARGO_PROFILE_SETTING_PREFIX)
+        CARGO_BUILD_SETTING_NAMES.contains(&name)
+            || SCCACHE_KEY_SETTING_NAMES.contains(&name)
+            || name.starts_with(CARGO_PROFILE_SETTING_PREFIX)
     }
 
     /// Clears settings inherited from the remote login environment. The
