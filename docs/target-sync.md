@@ -2,7 +2,7 @@
 
 ## Goal
 
-A remote build counts as a local build when its target syncs (D-015). After a synced remote Cargo command, the local target folder holds the same state as the remote one. Local Cargo, rust-analyzer, and debuggers then continue without a rebuild. Remote-only commands skip the target sync by default, and `--sync-target` requests it (D-060).
+A remote build counts as a local build when its target syncs (D-015). After a full sync, the local target folder holds the same state as the remote one. Local Cargo, rust-analyzer, and debuggers then continue without a rebuild. A full sync costs much network traffic, so by default each command copies back only what it is for, and `--sync-target` requests the full sync (D-060, D-070).
 
 The target folder is the one that Cargo names, not a fixed `target/` (D-040): see [Target folder](#target-folder).
 
@@ -90,11 +90,31 @@ Fallback tests on `hetzner` on 2026-11-27:
 
 ## Commands that sync
 
-Commands that produce artifacts for local use, including `build` and its alias `b`, `run` and its alias `r`, and `doc` and its alias `d`, sync the target back after Cargo exits, also when Cargo fails. Partial results of a failed build are valid units.
+| Command | What comes back after Cargo exits |
+|---|---|
+| `build`, `b` | The programs ([Programs](#programs)), also when Cargo fails |
+| `doc`, `d` | `doc/`, also when Cargo fails |
+| `run`, `r` | The one program that starts ([Local run](#local-run)) |
+| `check`, `c`, `clippy`, `test`, `t`, `nextest`, `bench` | Nothing |
+| Any other command, and each command with `--sync-target` | The full sync ([What syncs](#what-syncs)) |
 
-`check` and its alias `c`, `clippy`, `test` and its alias `t`, `nextest`, and `bench` produce their result on the remote host. They skip the target sync by default (D-060). `--sync-target` before Cargo's first `--` requests the sync. After a lightweight call, the local target stays untouched and a following local Cargo command can rebuild. `test` and `nextest` still run the tests remotely (D-016).
+The sections from [What syncs](#what-syncs) on describe the full sync.
 
-Every tracked call creates its call marker, runs `cargo metadata`, settles its units, and emits a target report. A lightweight report omits the file manifest, so it neither hashes nor lists the files for a download. The client validates the report but runs no target rsync and does not advance the last-finished-sync record. A later synced call therefore includes the units of lightweight calls with their original call times.
+`check` and its alias `c`, `clippy`, `test` and its alias `t`, `nextest`, and `bench` produce their result on the remote host. They copy nothing by default (D-060). `--sync-target` before Cargo's first `--` requests the full sync. After a lightweight call, the local target stays untouched and a following local Cargo command can rebuild. `test` and `nextest` still run the tests remotely (D-016).
+
+Every tracked call creates its call marker, runs `cargo metadata`, settles its units, and emits a target report. Only the report of a full sync lists the units and the file manifest. The other calls do not advance the last-finished-sync record, so a later full sync includes their units with their original call times.
+
+## Programs
+
+The programs of a profile folder are its files that are not hidden, the uplifted outputs, and those of `examples/` whose names carry no unit hash. `.fingerprint/`, `build/`, `deps/`, `incremental/`, and the files of mbx stay on the host.
+
+The host copies each of these files to `ws/<worktree key>/programs/`, and never changes the remote target: Cargo would build a changed output again, or keep it without its debug information. A copy of an ELF file with an executable bit, a program or a dynamic library, loses its debug sections with `strip --strip-debug`; its symbols, its mode, and its file time stay. Static libraries and rlibs stay whole. With stripped programs, `.dwp` files stay on the host. `CARGO_OFFLOAD_STRIP=0` on this machine keeps the debug information. When the host has no `strip` on the `PATH` of the script, outside the dev shell, the copies stay whole and the client prints one warning. The host keeps the inode, size, and times of each source in `program-keys/`, and copies only what changed.
+
+The client copies the files that the report names, and only those, with rsync under the Cargo locks of the profile folders. It changes no unit and no time, and records no finished sync.
+
+The local fingerprints therefore stay as true as they were: local Cargo compares the sources with its own dep-info files, which describe its own units. When it builds, or finds a unit fresh, it links its own output over the copied program again. A local Cargo command never reports `Fresh` for a program that does not match the sources; a test with a real Cargo covers this.
+
+`doc` copies `doc/` without its hidden files, under the same rules.
 
 The sync of a target is a second SSH call after the Cargo call:
 
@@ -187,12 +207,6 @@ Cargo 1.100 writes a new layout: each unit has one folder `build/<package>/<hash
 
 The output of build scripts stays in the target. mbx moves `OUT_DIR` into its cache under the remote home by default, which does not exist on the local machine, so the dependent units rebuilt locally (dlint: `the file /home/ko1N/.cache/mbx/out-dirs/…/private.rs is missing`). The script runs Cargo with `MBX_SHARE_OUT_DIR=0` in every path method, after the dev shell (D-044); the variable wins over the mbx settings and the `.mbx.toml` of the workspace (mbx 1.31.0, `crates/mbx/src/config.rs:240` and `config.rs:1749`). `OUT_DIR` is then `build/<package>/<hash>/out/` of the unit, which syncs with the unit. On the remote host, crates that read `OUT_DIR` share less across checkouts.
 
-### Test units of a build and a run
-
-`build`, `run`, and their aliases compile nothing in test mode, so their sync leaves the written test units on the host (D-069). A test unit has a fingerprint file whose name starts with `test-`, in both layouts (seen with Cargo 1.97 and 1.100: `test-lib-<target>`, `test-bin-<target>`, `test-integration-test-<target>`); a target that is only named so gives `lib-test-<name>`. The report names each such unit on a `test-unit` line. The client treats a skipped unit like a kept one, also when it does not exist locally: rsync and the sibling copy exclude it, and no step sets its time. An option that selects test targets (`--tests`, `--test`, `--benches`, `--bench`, `--all-targets`) and `--sync-target` give the full copy.
-
-A sync that skipped a unit is not recorded as finished, so the call markers stay and a later full sync gives the skipped units the time of their call. A build that follows a remote test run therefore copies no test binary, and the next local test builds the test units again.
-
 ### Build locks
 
 The client holds the Cargo locks of each local profile folder of the copy, from before rsync starts until the times are set. A local Cargo command and the copy therefore never overlap. The client takes the same locks as Cargo 1.100, in the same order and mode, observed with `strace` on `cargo build`:
@@ -277,14 +291,14 @@ Cargo compares the time of each workspace source with the time of the dep-info f
 3. Mapping: the client gives each reported unit the T of the newest marker whose file time is not after the newest fingerprint file of the unit (`unit_call_times` in `offload-core`). These units sync whole, and the client then sets the time of every file of each of them to its T: every file below `build/<package>/<hash>/` in the build-dir layout, and in the older layout every file below `.fingerprint/<name>-<hash>/` and every file named `*-<hash>` or `*-<hash>.*` in `deps/`, `build/`, and `examples/`, the folders among them whole. The client reads each of these three folders once for each profile folder and follows no symbolic link. With T only on the fingerprint folder, the generated `out/gen.rs` kept its remote time, which lies after T, and local Cargo reported `Dirty gen: the file …/out/gen.rs has changed`.
 4. A unit older than all markers that exists locally stays as it is: its fingerprint, its outputs, and their times. The client excludes it from the copy.
 5. A unit older than all markers that does not exist locally syncs whole with the remote times.
-6. Pruning: after a finished sync (the copy and the time step, with no [skipped test unit](#test-units-of-a-build-and-a-run)), the client records the T of the call in `target-sync/<worktree key>` in the local state folder. The next call removes the markers up to that T before it creates its own. A failed or interrupted sync records nothing, so its markers stay and the next sync gives those units their own T. A call whose target folder lies outside the worktree records its T as well, because nothing of it syncs. The marker count is the number of calls since the last finished sync; it is no tunable limit.
+6. Pruning: after a finished sync (the full copy and the time step, never a [copy without units](#programs)), the client records the T of the call in `target-sync/<worktree key>` in the local state folder. The next call removes the markers up to that T before it creates its own. A failed or interrupted sync records nothing, so its markers stay and the next sync gives those units their own T. A call whose target folder lies outside the worktree records its T as well, because nothing of it syncs. The marker count is the number of calls since the last finished sync; it is no tunable limit.
 
 - A local edit before the snapshot is part of the remote build. Its source is older than T, so Cargo keeps the unit.
 - A local edit after the snapshot is newer than T. Cargo rebuilds that unit, which is correct.
 - The remote clock does not matter for the mapping: markers and units are compared on the remote clock, and only T reaches the local files.
 - The rule works on whole units. With single fingerprint files, a unit that local Cargo rebuilt after an edit would keep its local fingerprint while the copy replaced its outputs with the older remote outputs, and local Cargo would report `Fresh` with stale outputs.
 
-Why not every fingerprint file gets T: `cargo offload test`, then an edit, then `cargo offload build`. The build does not write the test units. If they got the T of the build, which is newer than the edit, a local `cargo test` would report `Fresh` and run a stale test binary. With the rule, the test units keep the T of the test call, which is older than the edit, so local Cargo builds them again.
+Why not every fingerprint file gets T: `cargo offload test --sync-target`, then an edit, then `cargo offload build --sync-target`. The build does not write the test units. If they got the T of the build, which is newer than the edit, a local `cargo test` would report `Fresh` and run a stale test binary. With the rule, the test units keep the T of the test call, which is older than the edit, so local Cargo builds them again.
 
 rsync cannot keep the time of an unchanged file that it compares, because `-t` also sets the time of an up-to-date file. The client therefore excludes the kept units from the copy instead.
 
@@ -367,11 +381,22 @@ Gate before cross-system support ships: test on a macOS client whether a synced 
 
 ## Local run
 
-`cargo offload run [args] [-- program args]` and its alias `r` split the arguments at the first `--`. The client runs `cargo build <args>` on the remote host and syncs the target. When the build succeeds, it runs `cargo run <args> -- <program args>` locally, with `cargo` from `PATH`, and exits with its exit code. Without a `--`, the local command has none either. Local Cargo finds every unit fresh and starts the program.
+`cargo offload run [args] [-- program args]` and its alias `r` split the arguments at the first `--`. The arguments after it stay on this machine (D-070).
 
-- When the remote build fails, the client syncs and exits with the exit code of Cargo unless the target sync fails (exit 74, see [Exit code](#exit-code)). It does not run the program.
-- In Nix mode, the local dev shell provides the store paths that the binary uses, because both sides use the same `flake.lock`.
+1. The host runs `cargo run <args>` with a recorder as the runner of its target (`CARGO_TARGET_<TRIPLE>_RUNNER`). Cargo builds, selects the program (`--bin`, `--example`, `-p`, `default-run`), and fails on an ambiguous choice as always. It then starts the recorder instead of the program, and shows that in its `Running` line. The recorder writes down the path of the program, its arguments, its environment, and the output of `ldd` on it.
+2. The report names the program, the variables that Cargo added or changed, the arguments, and the folders that Cargo added to `LD_LIBRARY_PATH`. The host stages the program and each library that it links from below the target folder, as for [Programs](#programs).
+3. The client fetches these files, checks that this machine can start the program (D-054), and starts it in the current folder, with those arguments and the ones after `--`. Paths of the remote work tree in the variables become paths of the local worktree. It prints a `Running` line unless the command has `-q`.
+
+- When the remote build fails or Cargo refuses the choice, nothing starts, and the client exits with the code of Cargo.
 - When the local system differs from the remote system, `run` stops with a clear error before the remote call (D-006).
+- In Nix mode, the local dev shell provides the store paths that the program uses, because both sides use the same `flake.lock`.
+- With `--sync-target`, or when a runner, a build target (`--target`, `build.target`, `CARGO_BUILD_TARGET`), or a target folder outside the worktree decides how the program starts, the client runs `cargo build <args>` or `cargo run <args>` on the host as above, syncs the target when it lies in the worktree, and runs `cargo run <args> -- <program args>` locally.
+
+Differences from a local `cargo run`:
+
+- The files of `OUT_DIR` and other files of the target that the program reads at run time do not come back, although `OUT_DIR` names the folder.
+- The `[env]` table of a Cargo configuration in the local `CARGO_HOME` applies only when the file is in the worktree.
+- A dynamic library of the toolchain or of the dev shell must exist on this machine at the path of the host.
 
 ## Spike results
 

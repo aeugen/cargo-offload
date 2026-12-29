@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Run Cargo commands for a whole Rust workspace on a remote host over SSH. Cargo output streams back, and tests run on the host.
-- Sync remote target state into the local Cargo target folder for `build`, `run`, `doc`, and other commands. Local Cargo finds the remote units `Fresh`, and `cargo offload run` starts the program locally.
+- Copy back only what a command is for: the programs of `build`, without debug information (`CARGO_OFFLOAD_STRIP=0` keeps it), the pages of `doc`, and the one program that `cargo offload run` starts locally. `--sync-target` copies the whole remote target, and local Cargo then finds the remote units `Fresh`.
 - Leave the target on the host for `check`, `clippy`, `test`, `nextest`, and `bench` by default. These calls still track their units for a later sync; pass `--sync-target` before Cargo's first `--` to download the target for a warm local cache.
 - Run in the default dev shell of a project flake in Nix mode, or through rustup and the project toolchain in plain mode.
 - Run in the flake and dev shell of `CARGO_OFFLOAD_FLAKE` (`<flake ref>[#<shell name>]`) instead, evaluated with `--impure`.
@@ -20,7 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Let commands in the same-paths namespace mount FUSE file systems; `fusermount3` failed with `Operation not permitted`.
 - Give these commands no capability when `fusermount3` of the host has `cap_sys_admin` of its own, so an unmount is refused as it is locally.
 - Send `RUST_LOG`, `RUST_BACKTRACE`, `JJ_*`, `NEXTEST_*`, `INSTA_*`, and the names of `CARGO_OFFLOAD_FORWARD_ENV` to remote Cargo and the tests.
-- Leave the test units on the host in the target sync of `build` and `run`, unless an option selects test targets or `--sync-target` is given.
 - Forward the SSH agent only with `CARGO_OFFLOAD_FORWARD_AGENT=1`; it was forwarded by default.
 - Share `sccache` entries between the client and the host: rustc on the host sees the `CARGO_*` variables of the client, and the client sends its `SCCACHE_BASEDIRS`.
 - Run a separate `sccache` server for each call, so a server of an earlier call cannot fail a build.

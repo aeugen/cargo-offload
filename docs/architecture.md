@@ -22,8 +22,8 @@ The unit of remote work is the whole workspace (D-002). One command does these s
 2. Send only the objects that the remote host does not have.
 3. Enter the project environment on the remote host.
 4. Run Cargo on the remote host and stream its output.
-5. For a command with target sync, copy the remote target state into the local `target/` as rsync deltas (D-015). A remote-only command skips this step by default (D-060).
-6. For `run`, run `cargo run` locally. Local Cargo finds every unit fresh.
+5. Copy what the command is for into the local `target/` as rsync deltas: the programs, `doc/`, or with `--sync-target` the whole target state (D-015, D-070). A remote-only command skips this step by default (D-060).
+6. For `run`, start the fetched program.
 
 Build scripts, proc macros, linking, and tests run on the remote host. The local machine does not intercept rustc.
 
@@ -46,8 +46,8 @@ Version 1 compiles remotely and continues locally (D-007, D-015).
 
 | Command | Effect |
 |---|---|
-| `cargo offload <cargo subcommand> [args]` | Runs the Cargo subcommand on the remote host and streams its output. `check`, `clippy`, `test`, `nextest`, and `bench` leave the target on the host by default (D-060). `--sync-target` downloads it; `build`, `run`, and `doc` download it by default. Returns the exit code of Cargo unless target finalization fails (exit 74). |
-| `cargo offload run [args] [-- program args]` | Runs `cargo build` on the remote host, syncs the target state, checks that this machine has the ELF interpreter of the program (D-054, see [Plain mode on NixOS clients](environment.md#plain-mode-on-nixos-clients)), and runs `cargo run` locally. |
+| `cargo offload <cargo subcommand> [args]` | Runs the Cargo subcommand on the remote host and streams its output. `check`, `clippy`, `test`, `nextest`, and `bench` leave the target on the host by default (D-060). `--sync-target` downloads it; `build` downloads the programs, `doc` the pages, and `run` one program (D-070). Returns the exit code of Cargo unless target finalization fails (exit 74). |
+| `cargo offload run [args] [-- program args]` | Selects the program with `cargo run` on the remote host, fetches it, checks that this machine has its ELF interpreter (D-054, see [Plain mode on NixOS clients](environment.md#plain-mode-on-nixos-clients)), and starts it (see [Local run](target-sync.md#local-run)). |
 | `cargo offload gc [--dry-run]` | Deletes remote workspaces and dev shell profiles that are unused for 30 days (D-014), prunes the remote repositories, and applies the free-space floor (D-048). Prints each deletion and the freed size; `--dry-run` only lists. See [Housekeeping](#housekeeping). |
 | `cargo offload doctor` | Checks this machine, the SSH connection, and the remote host, and prints one line for each check with a mark and a fix hint. See [Doctor](#doctor). |
 | `cargo offload skill` | Prints a usage guide for coding agents in skill format (D-036): one Markdown file with front matter, `crates/cargo-offload/src/skill.md`, embedded in the binary. It needs no host. |
@@ -99,7 +99,7 @@ $XDG_RUNTIME_DIR/cargo-offload/
 - The upload counts the pack bytes that the client writes to the standard input of `ssh`; its total is the pack size. The local copy counts the bytes of the files that it copied; its total is the size of the files that it plans to copy, and its bytes move in no direction, so they count for no header speed. The target sync counts the bytes that `rsync --info=progress2` reports (see [What syncs](target-sync.md#what-syncs)): the bytes of the files that rsync updated, before compression, not the bytes on the wire. Its total is unknown; next to its bytes, it shows the bytes that came from sibling worktrees (`12.0 MiB + 120.5 MiB from worktrees`). The speed is the mean since the start of the transfer, so it needs no time window; the download speed of the header is therefore a speed of file bytes.
 - The output is what the call receives of Cargo and of the remote script: both streams, with Cargo's colors and its progress bar, which remote Cargo always draws (D-052, see [Terminal](transport.md#terminal)). A carriage return starts the line again, as on a terminal: Cargo ends each drawing of its progress line with a carriage return and erases it with `ESC [ K` before its next message, so the copy holds only the latest drawing, in place. The `n/total` of a drawing (`Building [=====>   ] 61/140: app`) becomes the unit count of the call. The state file keeps at most 4 KiB (4096 bytes) of each line (D-051): the line is cut at a UTF-8 character boundary, the bytes after the cut are dropped until the next newline or carriage return, and the kept part ends with `…`. Only the dashboard copy is cut; the output of the call stays whole.
 - The local output of a call gets the colors and the progress bar only on a terminal. Each stream decides for itself: a local standard output or standard error that is a terminal gets the bytes unchanged; one that is no terminal, as for an agent or a script, gets the plain output, which equals the output of the same Cargo call without colors and progress. A streaming filter (`PlainOutput`) removes the escape sequences (control sequences such as the colors and `ESC [ K`, operating system commands such as hyperlinks, and the other escapes) and the text that a carriage return overwrites; a carriage return right before a newline keeps its line. Chunks can split escape sequences and lines. The filter holds back the unfinished line until its end decides whether it stays, at most 4 KiB (4096 bytes, D-053): a longer line goes out at once, and a later carriage return no longer removes it. Cargo's progress line is at most the progress width, so it stays below the bound. The filter also applies to the output of a program or a test that writes escape sequences or carriage returns itself.
-- A call of `run` finishes its state with the exit code of the remote part, before the local `cargo run` starts.
+- A call of `run` finishes its state with the exit code of the remote part, before the program starts.
 
 `cargo offload tui` reads all state files every 250 ms and redraws (D-050). It removes the file of a running call whose process is gone or whose process ID now has another start time, and the file of a call that finished more than 10 minutes ago (D-050). A state file that it cannot read, of another version or with broken JSON, it ignores, and removes once the process of its name (`call-<pid>-<start>.json`) is gone or has another start time and the file last changed more than 10 minutes ago (by its modification time), so a call of another version stays as long as its own dashboard shows it. Each call also removes such files when it starts, so the folder does not grow while no dashboard runs.
 
@@ -147,6 +147,8 @@ All remote state lives under `~/.cache/cargo-offload/`. Shared parts serve all w
       target/               plain target folder, never an mbx-managed target (D-045)
     outside/                path dependencies outside the worktree, at their absolute local paths; index in git/outside-index
     calls/                  call markers of the calls since the last finished sync (D-039)
+    programs/, program-keys/  staged copies of the programs, and what each was copied from (D-070)
+    run-bin/                the recorder that stands in as the runner of `cargo run` (D-070)
     settled, settled-units  calls whose units have their T, and each such unit with its T (D-043)
     target                  target folder of the last report (D-043)
     version                 the work tree has had the local times of all files (D-043)

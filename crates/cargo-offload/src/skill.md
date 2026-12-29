@@ -5,12 +5,12 @@ description: Run Cargo commands of a Rust workspace on a remote build host over 
 
 # cargo-offload
 
-`cargo offload <cargo args>` runs a Cargo command on a remote host over SSH. It sends the sources, runs Cargo there, prints its output, and, for `build`, `run`, and `doc`, copies the remote target state into the local `target/`. Local Cargo then treats the remote build as its own: a local `cargo build` or `cargo run` afterwards finds the units fresh and compiles nothing.
+`cargo offload <cargo args>` runs a Cargo command on a remote host over SSH. It sends the sources, runs Cargo there, prints its output, and copies back what the command is for: the programs of `build`, without debug information, the pages of `doc`, and the one program of `run`. With `--sync-target` it copies the whole remote target into the local `target/`, and a local `cargo build` afterwards finds the units fresh.
 
 ## When to use it
 
 - Use it for `build`, `check`, `clippy`, `test`, `nextest`, `doc`, and `run` when the build would load this machine or the host is faster.
-- `build`, `run`, and `doc` sync the target back by default. `check`, `clippy`, `test`, `nextest`, and `bench` leave it on the host, so a later local Cargo command can rebuild; pass `--sync-target` before Cargo's first `--` to sync the target instead.
+- `check`, `clippy`, `test`, `nextest`, and `bench` copy nothing. After any command without `--sync-target`, a later local Cargo command can build again; pass `--sync-target` before Cargo's first `--` when local Cargo must continue from the remote build. `CARGO_OFFLOAD_STRIP=0` keeps the debug information of the programs, for a debugger.
 - Tests run on the remote host, with its CPUs and its environment.
 - Do not use it for commands that only read local state, such as `cargo metadata` or `cargo fmt`; run those locally.
 
@@ -18,8 +18,8 @@ description: Run Cargo commands of a Rust workspace on a remote build host over 
 
 | Command | Effect |
 |---|---|
-| `cargo offload <cargo subcommand> [args]` | Runs the Cargo subcommand on the host. `build` and `b`, `run` and `r`, `doc` and `d`, and other commands sync the target state into the local `target/`; `check` and `c`, `clippy`, `test` and `t`, `nextest`, and `bench` leave it on the host unless `--sync-target` is given before or after the subcommand, but before Cargo's first `--`. |
-| `cargo offload run [args] [-- program args]` | Builds on the host, syncs, checks that this machine can start the program, then runs `cargo run` locally. |
+| `cargo offload <cargo subcommand> [args]` | Runs the Cargo subcommand on the host. `build` and `b` copy the programs, `doc` and `d` copy `doc/`, and other commands sync the target state into the local `target/`; `check` and `c`, `clippy`, `test` and `t`, `nextest`, and `bench` copy nothing. `--sync-target` before or after the subcommand, but before Cargo's first `--`, syncs the whole target. |
+| `cargo offload run [args] [-- program args]` | Builds on the host, fetches the program that `cargo run` selects, checks that this machine can start it, and starts it. |
 | `cargo offload tui` | Shows the running and recently finished calls of this machine in a full-screen view. Needs a terminal. |
 | `cargo offload gc [--dry-run]` | Deletes the remote workspaces and dev shells that no call used for 30 days, prunes the remote repositories, and frees disk space when the host is low on it. `--dry-run` only lists what it would delete. |
 | `cargo offload doctor` | Checks this machine, the SSH connection, and the host, one line for each check. |

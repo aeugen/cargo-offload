@@ -196,11 +196,11 @@ The installation runs after the pack read, before `ready`, under the lock `rustu
 
 A host without Nix links programs against the dynamic loader of its distribution, for example `/lib64/ld-linux-x86-64.so.2`. A NixOS client has no working loader at that path, so it cannot start such a program. By default NixOS puts a stub there (`environment.stub-ld`): on this client, `/lib64/ld-linux-x86-64.so.2` links to `/nix/store/x3s75zb4sv65p0m8cs5mhgy4ai6ci474-stub-ld-x86_64-unknown-linux-musl`, which only prints `Could not start dynamically linked executable` and fails. Measured on 2026-11-30: a program built in plain mode on `hetzner` (Arch Linux) stopped on the NixOS client with that message and exit code 127, while local Cargo found all its units `Fresh`.
 
-`cargo offload run` therefore checks the program before the local `cargo run` (D-054):
+`cargo offload run` therefore checks the program before it starts it (D-054):
 
-1. After the sync, the client runs `cargo build --message-format=json` with the Cargo arguments of `run`, without output. It finds every unit fresh, and its messages name the program that `cargo run` starts: the one executable of a `bin` or `example` target.
+1. The client takes the program that it fetched. When the local `cargo run` starts it instead (see [Local run](target-sync.md#local-run)), the client first runs `cargo build --message-format=json` with the Cargo arguments of `run`, without output. It finds every unit fresh, and its messages name the program: the one executable of a `bin` or `example` target.
 2. The client reads the ELF header, the program headers, and the `PT_INTERP` segment of that program, not the whole file.
-3. The interpreter counts as missing when it does not exist, or when its canonical path is a Nix store path whose name after the hash starts with `stub-ld`. A loader of `programs.nix-ld` passes. For a missing interpreter, the client stops with exit code 1 and does not run `cargo run`. The message names the program and the loader, says that it is missing or only the stub of NixOS, and suggests `programs.nix-ld` on NixOS or a flake, so the remote host builds in Nix mode.
+3. The interpreter counts as missing when it does not exist, or when its canonical path is a Nix store path whose name after the hash starts with `stub-ld`. A loader of `programs.nix-ld` passes. For a missing interpreter, the client stops with exit code 1 and starts nothing. The message names the program and the loader, says that it is missing or only the stub of NixOS, and suggests `programs.nix-ld` on NixOS or a flake, so the remote host builds in Nix mode.
 
 - A statically linked program has no interpreter and passes.
 - The check passes when it cannot decide, and `cargo run` reports its own error: the build fails, the messages name no program or several (`cargo run` then picks by `default-run` or refuses), the program cannot be read, or it is no ELF file.

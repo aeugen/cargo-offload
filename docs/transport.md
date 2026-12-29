@@ -184,7 +184,7 @@ After `ready`, the exit code of the SSH call is the exit code of Cargo. Cargo te
 
 ## Target report
 
-The script of a tracked Cargo call appends the state of the remote target folder to standard output after Cargo exits, whatever its exit code (D-011, D-039, D-040). The client reads it to validate target tracking and, for a synced call, to sync the target without another round trip (see [Target sync](target-sync.md#commands-that-sync)). A lightweight call emits the same report without `file` manifest lines, so it does no manifest hashing (D-060).
+The script of a tracked Cargo call appends the state of the remote target folder to standard output after Cargo exits, whatever its exit code (D-011, D-039, D-040). The client reads it to validate target tracking and to copy what the command is for without another round trip (see [Target sync](target-sync.md#commands-that-sync)). Only the report of a full sync has `call`, unit, and `file` lines. Any other report names the target folder and its profile folders, and for `build` and `run` the staged files (D-060, D-070).
 
 The report starts with a marker line: an ASCII record separator (byte 0x1e), `cargo-offload target `, 16 random bytes of the client for this command in hexadecimal, and a newline. The random value keeps output of Cargo that copies the fixed text, for example a test of this tool, from looking like a report. The lines after it:
 
@@ -202,6 +202,12 @@ The report starts with a marker line: an ASCII record separator (byte 0x1e), `ca
 | `settled <folder> <T>` | A unit that the script gave the T of a call and recorded, whose fingerprint files still hold that T and that changed since the oldest call marker: it belongs to the call `<T>`, which has a marker in the report |
 | `settled-doc <folder> <T>` | As `settled`, for a doc unit |
 | `file <hash> <size> <time> <path>` | A file of the manifest (D-019): a regular file that the copy takes, with the SHA-256 of its content, its size, its file time from `find -printf '%T@'`, and its path relative to the target folder, last, so it can hold spaces. The call asks for every file or for the files whose ctime is not before the oldest call marker (see [Content shared across worktrees](target-sync.md#content-shared-across-worktrees)). |
+| `strip-missing` | The host has no `strip`, so the staged programs are whole |
+| `program <path>` | A file that the host staged in `ws/<worktree key>/programs/`, relative to the target folder (see [Programs](target-sync.md#programs)) |
+| `strip-failed <path>` | `strip` failed on this program, so it is whole |
+| `stage-error <path>` | The host could not copy this file, so the sync fails |
+| `run-program <path>` | The program of `cargo run` |
+| `run-tree <hex>`, `run-arg <hex>`, `run-env <hex>`, `run-library-path <hex>` | How to start it (see [Local run](target-sync.md#local-run)): the worktree as Cargo saw it, one argument, one `NAME=value` that Cargo added or changed, and `LD_LIBRARY_PATH` before Cargo, each as hexadecimal bytes |
 | `end` | The report is complete |
 
 - The client passes the output of Cargo through as before and holds back only bytes at the end of a chunk that can be the start of the marker. Everything from the marker on stays out of the output.
@@ -323,7 +329,7 @@ Steady state, with an open connection:
 |---|---|---|
 | A Cargo command with target sync | 2 | Call 1: up the pack, down the Cargo output, the exit code, and the [target report](#target-report) with the target folder of `cargo metadata`. Call 2: the target sync of [Target sync](target-sync.md), rsync with delta transfer, over the shared connection. A command whose remote target folder has no profile folder or lies outside the worktree makes no call 2. |
 | A lightweight Cargo command (`check`, `clippy`, `test`, `nextest`, `bench` without `--sync-target`) | 1 | Call 1 as above, with a manifest-free target report; no call 2 (D-060). |
-| `run` | 2 | As above for `cargo build`. Then `cargo run` runs locally and needs no call. |
+| `run` | 2 | As above for `cargo run` with the recorder as runner. Then the program starts locally. |
 
 The second call, of a synced command, starts only after the first one ended; it needs the report of the first call to know the target folder, its profile folders, the units of the call, and whether the host has rsync. A lost connection ends the command after call 1.
 

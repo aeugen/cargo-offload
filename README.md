@@ -1,10 +1,10 @@
 # cargo-offload
 
-`cargo offload` runs Cargo on a remote host over SSH and can sync the build state back, so local Cargo can continue without a rebuild. `build`, `run`, and `doc` sync the target by default; remote-only commands leave it on the host unless `--sync-target` asks for it.
+`cargo offload` runs Cargo on a remote host over SSH and can sync the build state back, so local Cargo can continue without a rebuild. By default it copies back only what the command is for: the programs of `build`, the pages of `doc`, and the one program of `run`. `--sync-target` asks for the whole target.
 
 ## Why cargo-offload?
 
-Use a remote host when Rust builds load your laptop or when the host is faster. Build scripts, proc macros, linking, and tests run there. After a synced call, a local `cargo build` or `cargo run` finds the remote units `Fresh` and compiles nothing. After a lightweight call the local target stays untouched, so the next local Cargo command can rebuild.
+Use a remote host when Rust builds load your laptop or when the host is faster. Build scripts, proc macros, linking, and tests run there. After a call with `--sync-target`, a local `cargo build` or `cargo run` finds the remote units `Fresh` and compiles nothing. After any other call, the next local Cargo command can build again.
 
 The tool works in a terminal and in an agent or script. `cargo offload skill` prints a usage guide for coding agents. Non-terminal output has no color codes or progress lines.
 
@@ -61,7 +61,7 @@ flowchart LR
     B --> C["Run remote Cargo<br/>in the dev shell or rustup"]
     C --> D["Stream Cargo output back"]
     D --> E{"Sync the target state?"}
-    E -- "build, run, doc, or --sync-target" --> F["Sync the target state"]
+    E -- "--sync-target" --> F["Sync the target state"]
     F --> G["Local Cargo reports Fresh"]
     E -- "check, clippy, test, nextest, bench" --> H["Target stays on the host"]
 ```
@@ -74,7 +74,7 @@ Remote Cargo receives the local values of `CI`, `CARGO_INCREMENTAL`, and every `
 
 Cargo and the tests also get the local `RUST_LOG`, `RUST_BACKTRACE`, `JJ_*`, `NEXTEST_*`, and `INSTA_*` variables. `CARGO_OFFLOAD_FORWARD_ENV` adds names and `PREFIX*` patterns, such as `SPANNER_EMULATOR_HOST,MY_*`. A variable that is unset locally keeps the value of the host.
 
-On Linux hosts, a mount namespace gives remote Cargo the local worktree path and local `CARGO_HOME` path. The local fingerprints of Cargo then agree with the remote build. For `run`, the tool syncs the build and then runs `cargo run` locally.
+On Linux hosts, a mount namespace gives remote Cargo the local worktree path and local `CARGO_HOME` path. The local fingerprints of Cargo then agree with the remote build. For `run`, the tool fetches the program that remote `cargo run` selects and starts it locally.
 
 ## Requirements
 
@@ -85,7 +85,7 @@ This machine needs:
 - `git`.
 - `rsync` 3.1.3 or later. A synced call checks the local version before the target sync. An older version stops the sync with exit 74 and an error that names the found and required versions.
 - The OpenSSH client and access to the host without a password prompt, through an SSH key or an agent.
-- Cargo for the local part of `run` and for local builds.
+- Cargo for local builds, and for `run` when a runner or a build target decides how a program starts.
 - Nix with flakes for a project with a `flake.nix`. This machine evaluates the dev shell for the host.
 
 The remote host needs no service and no agent from cargo-offload. Both modes need an SSH server, `git`, `rsync`, `flock` from util-linux, and GNU `find`.
@@ -123,8 +123,8 @@ cargo offload --host buildbox check --sync-target
 
 | Command | Effect |
 |---|---|
-| `cargo offload <cargo subcommand> [args]` | Runs the Cargo subcommand on the host with its arguments. `build` and `b`, `run` and `r`, `doc` and `d`, and other commands sync the target state into the local Cargo target folder. `check` and `c`, `clippy`, `test` and `t`, `nextest`, and `bench` leave the target on the host; `--sync-target`, before or after the subcommand but before Cargo's first `--`, syncs it. |
-| `cargo offload run [args] [-- program args]` | Builds on the host, syncs, checks that this machine can start the program, then runs `cargo run` locally. |
+| `cargo offload <cargo subcommand> [args]` | Runs the Cargo subcommand on the host with its arguments. `build` and `b` copy the programs without debug information (`CARGO_OFFLOAD_STRIP=0` keeps it), `doc` and `d` copy `doc/`, and other commands sync the target state into the local Cargo target folder. `check` and `c`, `clippy`, `test` and `t`, `nextest`, and `bench` leave the target on the host; `--sync-target`, before or after the subcommand but before Cargo's first `--`, syncs it. |
+| `cargo offload run [args] [-- program args]` | Builds on the host, fetches the program that `cargo run` selects, checks that this machine can start it, and starts it. |
 | `cargo offload tui` | Shows running and recently finished calls of this machine in a full-screen dashboard. It needs a terminal and no host. |
 | `cargo offload gc [--dry-run]` | Deletes remote workspaces and dev shells that no call used for 30 days, prunes remote repositories, and applies the free-space floor. `--dry-run` only lists the deletions. |
 | `cargo offload doctor` | Checks this machine, the SSH connection, and the host. It prints one line per check, with a fix. |
@@ -153,12 +153,10 @@ To the host:
 
 Untracked files that git ignores, such as an untracked `.env`, do not sync. Cargo target folders and submodules without a checkout do not sync either. A file that the build needs must be tracked or not ignored.
 
-For a synced call, back from the host:
+`build` brings back the programs and libraries in the profile folders and the uplifted examples, without debug information; `doc` brings back `doc/`; `run` brings back one program. With `--sync-target`, and for other commands that sync, back from the host:
 
 - The profile folders of the remote target, such as `debug/` and `release/`, with their build state.
 - `doc/` and the outputs.
-
-`build` and `run` also leave the test binaries of an earlier remote test on the host, unless an option selects test targets or `--sync-target` is given.
 
 `incremental/` stays on the host. A target folder outside the worktree stays on the host. When sibling worktrees have identical output files, the target sync copies their content locally before rsync transfers the remaining files.
 
