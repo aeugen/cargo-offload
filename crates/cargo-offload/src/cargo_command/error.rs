@@ -45,7 +45,7 @@ pub enum CargoError {
     /// `run` with a remote host of another system: the binary would not
     /// run here (D-006, D-025).
     RunCrossSystem { local: NixSystem, remote: NixSystem },
-    /// The local `cargo run` did not start.
+    /// The local Cargo, or the program of `run`, did not start.
     LocalRun(io::Error),
     /// The program of `run` needs an ELF interpreter that this machine
     /// does not have (D-054).
@@ -173,7 +173,7 @@ impl Display for CargoError {
                 local.as_str(),
                 remote.as_str()
             ),
-            Self::LocalRun(_) => f.write_str("cannot run the local Cargo"),
+            Self::LocalRun(_) => f.write_str("cannot run the local Cargo, or the program of `run`"),
             Self::MissingInterpreter(error) => error.fmt(f),
             Self::Random(_) => f.write_str("cannot read random bytes from /dev/urandom"),
             Self::TargetSync(error) => error.fmt(f),

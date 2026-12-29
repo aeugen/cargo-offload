@@ -161,7 +161,7 @@ fn cargo_global_options_before_the_subcommand_preserve_target_policy() {
         ),
         (
             &["--config", "build.jobs=1", "build"][..],
-            TargetSyncPolicy::Full,
+            TargetSyncPolicy::Programs,
         ),
     ] {
         let request = CargoRequest::new(os(args), false);
@@ -172,7 +172,7 @@ fn cargo_global_options_before_the_subcommand_preserve_target_policy() {
 
 #[test]
 fn full_sync_commands_keep_their_policy_with_a_redundant_opt_in() {
-    for command in ["build", "b", "run", "r", "doc", "d", "metadata", "unknown"] {
+    for command in ["metadata", "unknown"] {
         let request = resolved_cargo(&[command]);
         assert_eq!(request.args(), os(&[command]));
         assert_eq!(request.target_policy(), TargetSyncPolicy::Full, "{command}");
@@ -253,34 +253,27 @@ fn rejects_empty_host_and_option_like_host() {
     );
 }
 
-/// D-069: a build or a run compiles no test unit, so it copies none.
+/// D-070: `build`, `doc`, and `run` bring back only what they are for,
+/// whatever targets their options select; `--sync-target` asks for all.
 #[test]
-fn only_build_and_run_without_test_targets_skip_the_test_units() {
-    for args in [
-        &["build"][..],
-        &["b", "--release"][..],
-        &["--color", "always", "run"][..],
-        &["r", "--", "--tests"][..],
+fn build_doc_and_run_copy_only_their_own_part() {
+    for (args, target) in [
+        (&["build"][..], TargetSyncPolicy::Programs),
+        (&["b", "--release"][..], TargetSyncPolicy::Programs),
+        (&["build", "--tests"][..], TargetSyncPolicy::Programs),
+        (&["build", "--all-targets"][..], TargetSyncPolicy::Programs),
+        (&["doc"][..], TargetSyncPolicy::Docs),
+        (&["d", "--open"][..], TargetSyncPolicy::Docs),
+        (&["--color", "always", "run"][..], TargetSyncPolicy::Run),
+        (&["r", "--", "--tests"][..], TargetSyncPolicy::Run),
+        (&["build", "--sync-target"][..], TargetSyncPolicy::Full),
+        (&["doc", "--sync-target"][..], TargetSyncPolicy::Full),
+        (&["run", "--sync-target"][..], TargetSyncPolicy::Full),
+        (&["unknown"][..], TargetSyncPolicy::Full),
     ] {
         let request = CargoRequest::new(os(args), false);
-        assert_eq!(request.test_units(), TestUnits::Skip, "{args:?}");
-    }
-    for args in [
-        &["build", "--tests"][..],
-        &["build", "--all-targets"][..],
-        &["build", "--benches"][..],
-        &["build", "--test", "it"][..],
-        &["build", "--test=it"][..],
-        &["build", "--bench", "b"][..],
-        &["build", "--bench=b"][..],
-        &["build", "--sync-target"][..],
-        &["test"][..],
-        &["doc"][..],
-        &["unknown"][..],
-    ] {
-        let request = CargoRequest::new(os(args), false);
-        assert_eq!(request.test_units(), TestUnits::Copy, "{args:?}");
+        assert_eq!(request.target_policy(), target, "{args:?}");
     }
     let request = CargoRequest::new(os(&["build"]), true);
-    assert_eq!(request.test_units(), TestUnits::Copy);
+    assert_eq!(request.target_policy(), TargetSyncPolicy::Full);
 }

@@ -72,40 +72,12 @@ pub enum TargetSyncPolicy {
     Lightweight,
     /// Run the existing full target sync.
     Full,
-}
-
-/// Whether the target sync copies the units that Cargo built in test mode
-/// (D-069).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TestUnits {
-    /// Copy every unit of the call.
-    Copy,
-    /// Leave the test units on the host: the command compiles none, so a
-    /// local run of it needs none.
-    Skip,
-}
-
-impl TestUnits {
-    /// The choice for `args`: `build` and `run` skip the test units, unless
-    /// an option before the first `--` selects targets that Cargo builds in
-    /// test mode. Every other command copies them.
-    fn of(subcommand: Option<&str>, args: &[OsString]) -> Self {
-        let selects_tests = args
-            .iter()
-            .take_while(|arg| *arg != "--")
-            .filter_map(|arg| arg.to_str())
-            .any(|arg| {
-                matches!(
-                    arg.split_once('=').map_or(arg, |(name, _)| name),
-                    "--tests" | "--test" | "--benches" | "--bench" | "--all-targets"
-                )
-            });
-        if matches!(subcommand, Some("build" | "b" | "run" | "r")) && !selects_tests {
-            Self::Skip
-        } else {
-            Self::Copy
-        }
-    }
+    /// Copy the programs of the profile folders only (D-070).
+    Programs,
+    /// Copy `doc/` only (D-070).
+    Docs,
+    /// Copy the one program that `cargo run` starts (D-070).
+    Run,
 }
 
 /// A Cargo subcommand and its arguments, with the target policy selected
@@ -114,7 +86,6 @@ impl TestUnits {
 pub struct CargoRequest {
     args: Vec<OsString>,
     target: TargetSyncPolicy,
-    test_units: TestUnits,
 }
 
 impl CargoRequest {
@@ -130,20 +101,16 @@ impl CargoRequest {
                 let subcommand = subcommand_at(&args)?;
                 args.into_iter().nth(subcommand)
             });
-        let remote_only = matches!(
-            subcommand,
-            Some("check" | "c" | "clippy" | "test" | "t" | "nextest" | "bench")
-        );
-        let mut target = if sync_target || !remote_only {
-            TargetSyncPolicy::Full
-        } else {
-            TargetSyncPolicy::Lightweight
-        };
-        // `--sync-target` asks for the whole target, test units included.
-        let mut test_units = if sync_target {
-            TestUnits::Copy
-        } else {
-            TestUnits::of(subcommand, &args)
+        // `--sync-target` asks for the whole target.
+        let mut target = match subcommand {
+            _ if sync_target => TargetSyncPolicy::Full,
+            Some("check" | "c" | "clippy" | "test" | "t" | "nextest" | "bench") => {
+                TargetSyncPolicy::Lightweight
+            }
+            Some("build" | "b") => TargetSyncPolicy::Programs,
+            Some("doc" | "d") => TargetSyncPolicy::Docs,
+            Some("run" | "r") => TargetSyncPolicy::Run,
+            _ => TargetSyncPolicy::Full,
         };
         let mut after_separator = false;
         let args = args
@@ -158,17 +125,12 @@ impl CargoRequest {
                 }
                 if arg == "--sync-target" {
                     target = TargetSyncPolicy::Full;
-                    test_units = TestUnits::Copy;
                     return false;
                 }
                 true
             })
             .collect();
-        Self {
-            args,
-            target,
-            test_units,
-        }
+        Self { args, target }
     }
 
     /// The arguments to send to remote Cargo.
@@ -179,11 +141,6 @@ impl CargoRequest {
     /// The target finalization selected for this call.
     pub(crate) fn target_policy(&self) -> TargetSyncPolicy {
         self.target
-    }
-
-    /// Whether the target sync of this call copies the test units.
-    pub(crate) fn test_units(&self) -> TestUnits {
-        self.test_units
     }
 
     /// Replaces the arguments after the existing command-lane transforms,

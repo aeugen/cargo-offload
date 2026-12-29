@@ -28,28 +28,29 @@ use std::{
     panic,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
+    sync::Mutex,
     thread,
 };
 
 use offload_core::{
-    CallTime, CargoBuildEnv, ClientId, ConfigSettings, Housekeeping, MARKER_NONCE_LEN,
+    CallTime, CargoBuildEnv, CargoTarget, ClientId, ConfigSettings, Housekeeping, MARKER_NONCE_LEN,
     ManifestScope, NixSteps, PathMethod, PlainSteps, ProgressWidth, RemoteScript, Repair,
-    ReportMarker, RepositoryKey, ScriptCommand, ScriptStep, ShellWord, SourceSync, TargetArgs,
-    TargetReport, TargetReportStep, WorktreeKey,
+    ReportListing, ReportMarker, RepositoryKey, ScriptCommand, ScriptStep, ShellWord, SourceSync,
+    TargetArgs, TargetReport, TargetReportStep, WorktreeKey,
     dashboard::{Phase, Transfer},
-    with_compiler_cache,
+    record_cargo_run, with_compiler_cache,
 };
 
 use self::{
     check_lane::with_check_lane,
     dev_shell::{CallEnv, ProjectEnv, Settled},
     error::cargo_exit,
-    local_run::{LocalRun, check_interpreter},
+    local_run::{Launch, LocalRun},
     remote::SshRemote,
     repair::{PreparedSync, Repairs},
     target::{
-        SyncEvent, TargetSync, parse_target_report, sync_target, tracked_env_differences,
-        validate_target_metadata,
+        Copying, SyncEvent, TargetSync, TargetSyncError, copy_target, parse_target_report,
+        sync_target, tracked_env_differences, validate_target_metadata,
     },
 };
 pub use self::{
@@ -61,7 +62,7 @@ pub use self::{
 };
 use crate::{
     cargo_config,
-    cli::{CargoRequest, Host, TargetSyncPolicy, TestUnits},
+    cli::{CargoRequest, Host, TargetSyncPolicy},
     dashboard::{CallInfo, Publisher},
     local_state::{load_or_create_client_id, random_bytes, state_dir},
     nix::{EnvMode, FLAKE_VARIABLE, FlakeRef, NixCli, NixState, NixSystem},
@@ -70,6 +71,9 @@ use crate::{
     ssh_session::SshSession,
     sync::{confirmed::ConfirmedSnapshots, snapshot::Repository},
 };
+
+/// `0` keeps the debug information of the programs that come back (D-070).
+pub const STRIP_VARIABLE: &str = "CARGO_OFFLOAD_STRIP";
 
 /// The variable that holds a command to run before the connection (D-067).
 pub const PRE_CONNECT_VARIABLE: &str = "CARGO_OFFLOAD_PRE_CONNECT";
@@ -88,12 +92,12 @@ pub fn remote_housekeeping() -> Housekeeping {
 
 /// Runs the Cargo `request` on `host` in the folder that matches the current
 /// folder, finalizes its target according to its policy, and returns the exit
-/// code of Cargo. For `run` and its alias `r`, it builds remotely and returns
-/// the exit code of the local `cargo run` (D-007).
+/// code of Cargo. For `run` and its alias `r`, it builds remotely, starts the
+/// program on this machine, and returns its exit code (D-007, D-070).
 ///
 /// The call publishes its state for `cargo offload tui` from the moment it
 /// knows its worktree. It finishes with the exit code of the remote part,
-/// before a local `cargo run` starts (D-042).
+/// before the program of `run` starts (D-042).
 pub fn run(host: Host, request: CargoRequest) -> Result<u8, CargoError> {
     let current_dir = env::current_dir().map_err(CargoError::CurrentDir)?;
     let home = env::var_os("HOME");
@@ -115,13 +119,17 @@ pub fn run(host: Host, request: CargoRequest) -> Result<u8, CargoError> {
         system: NixSystem::local(),
         target_creation: TargetCreation::from_mbx_target_dir(env::var_os("MBX_TARGET_DIR")),
         build_env: CargoBuildEnv::from_env(env::vars_os())?,
+        strip_programs: env::var_os(STRIP_VARIABLE).is_none_or(|value| value != "0"),
+        runner_env: env::vars_os().any(|(name, _)| {
+            name.to_str()
+                .is_some_and(local_run::names_another_way_to_run)
+        }),
         flake: FlakeRef::from_env(env::var_os(FLAKE_VARIABLE))?,
         cargo,
     };
 
     let local_args = request.args().to_vec();
     let fallback_host = host.clone();
-    let local_run = LocalRun::split(request.args());
     let repository = Repository::discover(&current_dir)?;
     let publisher = Publisher::start(CallInfo {
         project: repository.worktree().display().to_string(),
@@ -132,31 +140,20 @@ pub fn run(host: Host, request: CargoRequest) -> Result<u8, CargoError> {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect(),
     });
-    let remote = run_remote(
-        host,
-        request,
-        &current_dir,
-        &local,
-        local_run.as_ref(),
-        repository,
-        &publisher,
-    );
+    let remote = run_remote(host, request, &current_dir, &local, repository, &publisher);
     publisher.finish(match &remote {
-        Ok(code) => *code,
+        Ok((code, _)) => *code,
         Err(error) => error.exit_code(),
     });
 
-    let code = match remote {
+    let (code, launch) = match remote {
         Err(error) if error.is_remote_unavailable() => {
             return run_without_host(&fallback_host, &local, &local_args, &error);
         }
         remote => remote?,
     };
-    match local_run {
-        Some(local_run) if code == 0 => {
-            check_interpreter(local_run.program_query())?;
-            run_locally(&local_run)
-        }
+    match launch {
+        Some(launch) if code == 0 => status_code(launch.command()?.status()),
         Some(_) | None => Ok(code),
     }
 }
@@ -167,14 +164,10 @@ fn run_remote(
     request: CargoRequest,
     current_dir: &Path,
     local: &LocalContext,
-    local_run: Option<&LocalRun>,
     repository: Repository,
     publisher: &Publisher,
-) -> Result<u8, CargoError> {
-    let request = match local_run.map(LocalRun::remote_args) {
-        Some(args) => request.with_args(args),
-        None => request,
-    };
+) -> Result<(u8, Option<Launch>), CargoError> {
+    let run = LocalRun::split(request.args()).is_some();
     let laned = with_check_lane(
         request.args(),
         &local.target_creation,
@@ -207,7 +200,7 @@ fn run_remote(
             query.command(session.options(), session.host())
         })
         .map_err(CargoError::SystemQuery)?;
-    if local_run.is_some() && system != local.system {
+    if run && system != local.system {
         return Err(CargoError::RunCrossSystem {
             local: local.system.clone(),
             remote: system,
@@ -220,7 +213,7 @@ fn run_remote(
         session: &session,
         nix: &nix,
     };
-    command.run(
+    let code = command.run(
         &remote,
         &CallContext {
             nix: &nix,
@@ -234,7 +227,8 @@ fn run_remote(
             streams: LocalStreams::detect(),
         },
         &mut RustupPrompt::stdio(),
-    )
+    )?;
+    Ok((code, command.take_launch()))
 }
 
 /// Runs the command of `CARGO_OFFLOAD_PRE_CONNECT` with `sh -c` before the
@@ -273,11 +267,6 @@ fn run_without_host(
     status_code(Command::new(&local.cargo).args(args).status())
 }
 
-/// Runs `cargo run` locally.
-fn run_locally(local_run: &LocalRun) -> Result<u8, CargoError> {
-    status_code(local_run.command().status())
-}
-
 /// The exit code of a local Cargo, or 128 plus the signal that ended it, as
 /// a shell reports it.
 fn status_code(status: io::Result<ExitStatus>) -> Result<u8, CargoError> {
@@ -310,6 +299,12 @@ pub struct LocalContext {
     pub target_creation: TargetCreation,
     /// The local build settings that remote Cargo sees (D-059).
     pub build_env: CargoBuildEnv,
+    /// Whether the programs that come back lose their debug information
+    /// (D-070).
+    pub strip_programs: bool,
+    /// Whether an environment variable changes how `cargo run` starts a
+    /// program.
+    pub runner_env: bool,
     /// The flake and dev shell of `CARGO_OFFLOAD_FLAKE` (D-061).
     pub flake: Option<FlakeRef>,
     /// The local Cargo, which finds the path dependencies outside the
@@ -374,7 +369,11 @@ pub struct CargoCommand {
     local_target: LocalTarget,
     local_system: NixSystem,
     target_policy: TargetSyncPolicy,
-    test_units: TestUnits,
+    pub(crate) strip_programs: bool,
+    /// The split arguments of `run` and its alias.
+    local_run: Option<LocalRun>,
+    /// What `run` starts on this machine after the call.
+    launch: Mutex<Option<Launch>>,
 }
 
 /// Where the target of a call goes.
@@ -387,6 +386,13 @@ enum TargetPlan {
         marker: ReportMarker,
         synced_through: Option<CallTime>,
         manifest: ManifestScope,
+    },
+    /// A part of the target comes back, after a report with `listing`
+    /// (D-070). The units stay, so their markers do too.
+    Copy {
+        marker: ReportMarker,
+        synced_through: Option<CallTime>,
+        listing: ReportListing,
     },
     /// The target stays remote, but its manifest-free report tracks the
     /// units and their original call times for a later full sync (D-060).
@@ -417,8 +423,24 @@ impl CargoCommand {
         request: &CargoRequest,
         progress: ProgressWidth,
     ) -> Result<Self, CargoError> {
-        let args = request.args();
-        EnvMode::check_cargo_args(args)?;
+        EnvMode::check_cargo_args(request.args())?;
+        // `run` fetches the program that Cargo selects on the host. With
+        // `--sync-target`, or when something else than Cargo's own rules
+        // decides how the program starts, it syncs the whole target and runs
+        // the local `cargo run` instead.
+        let local_run = LocalRun::split(request.args());
+        let (args, target_policy) = match &local_run {
+            Some(run)
+                if request.target_policy() == TargetSyncPolicy::Run
+                    && !local.runner_env
+                    && !run.needs_local_cargo(current_dir, &local.cargo_home) =>
+            {
+                (run.fetch_args(), TargetSyncPolicy::Run)
+            }
+            Some(run) => (run.remote_args(), TargetSyncPolicy::Full),
+            None => (request.args().to_vec(), request.target_policy()),
+        };
+        let args = args.as_slice();
         let mode = EnvMode::detect(repository.worktree(), local.flake.as_ref())?;
 
         let relative = current_dir
@@ -504,9 +526,19 @@ impl CargoCommand {
             build_env: local.build_env.clone(),
             remote_tree,
             local_system: local.system.clone(),
-            target_policy: request.target_policy(),
-            test_units: request.test_units(),
+            target_policy,
+            strip_programs: local.strip_programs,
+            local_run,
+            launch: Mutex::new(None),
         })
+    }
+
+    /// What `run` starts after a call that succeeded. It gives it once.
+    pub(crate) fn take_launch(&self) -> Option<Launch> {
+        self.launch
+            .lock()
+            .expect("nothing panics while it holds this lock")
+            .take()
     }
 
     /// Adds the settings of the configuration files of this machine, after
@@ -569,6 +601,25 @@ impl CargoCommand {
                 TargetSyncPolicy::Lightweight => TargetPlan::Track {
                     marker,
                     synced_through,
+                },
+                TargetSyncPolicy::Programs => TargetPlan::Copy {
+                    marker,
+                    synced_through,
+                    listing: ReportListing::Programs {
+                        strip: self.strip_programs,
+                    },
+                },
+                TargetSyncPolicy::Docs => TargetPlan::Copy {
+                    marker,
+                    synced_through,
+                    listing: ReportListing::Folders,
+                },
+                TargetSyncPolicy::Run => TargetPlan::Copy {
+                    marker,
+                    synced_through,
+                    listing: ReportListing::Run {
+                        strip: self.strip_programs,
+                    },
                 },
             }
         } else {
@@ -646,7 +697,7 @@ impl CargoCommand {
                         &target,
                         system,
                         report,
-                        sync.call,
+                        (sync.call, code),
                         output.publisher,
                     )?;
                     return Ok(code);
@@ -680,10 +731,27 @@ impl CargoCommand {
         target: &TargetPlan,
         system: &NixSystem,
         report: Option<Vec<u8>>,
-        call: CallTime,
+        (call, code): (CallTime, u8),
         publisher: &Publisher,
     ) -> Result<(), CargoError> {
         let host = self.host.as_str();
+        let on_event = |event: SyncEvent<'_>| match event {
+            SyncEvent::LockWait(lock) => eprintln!(
+                "cargo-offload: waiting for the local Cargo lock {}",
+                lock.display()
+            ),
+            // Another sync holds it for one index update.
+            SyncEvent::IndexWait(_) => {}
+            SyncEvent::LocalCopy { bytes } => {
+                publisher.phase(Phase::LocalCopy(Transfer::new(Some(bytes))));
+            }
+            SyncEvent::Copied(bytes) => publisher.transferred(bytes),
+            SyncEvent::LocalCopyDone { bytes } => {
+                publisher.copied_from_siblings(bytes);
+                publisher.phase(Phase::TargetSync(Transfer::new(None)));
+            }
+            SyncEvent::Transferred(done) => publisher.transfer_done(done),
+        };
         match target {
             TargetPlan::StaysRemote => {
                 eprintln!(
@@ -699,46 +767,114 @@ impl CargoCommand {
                 validate_target_metadata(&report)?;
                 Ok(())
             }
+            TargetPlan::Copy { listing, .. } => {
+                publisher.phase(Phase::TargetSync(Transfer::new(None)));
+                self.copy_part(remote, *listing, report, code, on_event)
+            }
             TargetPlan::Sync { .. } => {
                 publisher.phase(Phase::TargetSync(Transfer::new(None)));
-                let mut report = parse_target_report(report.as_deref())?;
-                if self.test_units == TestUnits::Skip {
-                    report.skip_test_units();
-                }
+                let report = parse_target_report(report.as_deref())?;
                 let synced = sync_target(
                     &report,
                     &self.local_target,
                     call,
                     |folder| remote.target_transfer(&format!("{}/{folder}", self.remote_tree)),
-                    |event| match event {
-                        SyncEvent::LockWait(lock) => eprintln!(
-                            "cargo-offload: waiting for the local Cargo lock {}",
-                            lock.display()
-                        ),
-                        // Another sync holds it for one index update.
-                        SyncEvent::IndexWait(_) => {}
-                        SyncEvent::LocalCopy { bytes } => {
-                            publisher.phase(Phase::LocalCopy(Transfer::new(Some(bytes))));
-                        }
-                        SyncEvent::Copied(bytes) => publisher.transferred(bytes),
-                        SyncEvent::LocalCopyDone { bytes } => {
-                            publisher.copied_from_siblings(bytes);
-                            publisher.phase(Phase::TargetSync(Transfer::new(None)));
-                        }
-                        SyncEvent::Transferred(done) => publisher.transfer_done(done),
-                    },
+                    on_event,
                 )?;
                 match synced {
                     TargetSync::Copied => warn_tracked_env(&report, &self.local_target),
-                    TargetSync::Outside(path) => eprintln!(
-                        "cargo-offload: the target folder {} lies outside the worktree, so it \
-                         stays on {host}",
-                        path.display()
-                    ),
+                    TargetSync::Outside(path) => self.warn_outside(&path),
+                }
+                if code == 0 {
+                    self.set_launch(self.local_run.clone().map(Launch::Cargo));
                 }
                 Ok(())
             }
         }
+    }
+
+    /// Copies `doc/`, the programs, or the program of `run` (D-070), as the
+    /// report of `listing` names them.
+    fn copy_part(
+        &self,
+        remote: &impl RemoteHost,
+        listing: ReportListing,
+        report: Option<Vec<u8>>,
+        code: u8,
+        on_event: impl FnMut(SyncEvent<'_>),
+    ) -> Result<(), CargoError> {
+        let report = parse_target_report(report.as_deref())?;
+        if report.strip_missing() {
+            eprintln!(
+                "cargo-offload: {} has no `strip`, so the programs come back with their debug \
+                 information",
+                self.host.as_str()
+            );
+        }
+        for program in report.strip_failed() {
+            eprintln!("cargo-offload: `strip` failed for {program}, so it came back whole");
+        }
+        let copying = match listing {
+            ReportListing::Folders => Copying::Docs,
+            _ => Copying::Programs,
+        };
+        let copied = copy_target(
+            &report,
+            &self.local_target,
+            copying,
+            |folder| match copying {
+                Copying::Docs => remote.target_transfer(&format!("{}/{folder}", self.remote_tree)),
+                Copying::Programs => remote.target_transfer(&format!(
+                    "{REMOTE_ROOT}/ws/{}/programs",
+                    self.worktree.as_str()
+                )),
+            },
+            on_event,
+        )?;
+        let run = matches!(listing, ReportListing::Run { .. })
+            && code == 0
+            && !self.local_run.as_ref().is_some_and(LocalRun::asks_help);
+        match copied {
+            TargetSync::Copied if run => {
+                let info = report.run_info().ok_or(TargetSyncError::NoProgram)?;
+                let CargoTarget::Worktree(folder) = report.target() else {
+                    return Err(TargetSyncError::NoProgram.into());
+                };
+                self.set_launch(self.local_run.as_ref().map(|run| {
+                    run.program(
+                        info,
+                        &self.repository.worktree().join(folder),
+                        self.repository.worktree(),
+                        &self.current_dir,
+                        &self.local_cargo,
+                    )
+                }));
+            }
+            TargetSync::Copied => {}
+            TargetSync::Outside(path) => {
+                self.warn_outside(&path);
+                // Nothing came back, so the local Cargo builds the program.
+                if run {
+                    self.set_launch(self.local_run.clone().map(Launch::Cargo));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_launch(&self, launch: Option<Launch>) {
+        *self
+            .launch
+            .lock()
+            .expect("nothing panics while it holds this lock") = launch;
+    }
+
+    fn warn_outside(&self, path: &Path) {
+        eprintln!(
+            "cargo-offload: the target folder {} lies outside the worktree, so it stays on {}",
+            path.display(),
+            self.host.as_str()
+        );
     }
 
     /// The script of one call: the sync of `sync` at its local time, the
@@ -753,11 +889,20 @@ impl CargoCommand {
                 .arg(fixed_word("--"))
                 .arg(self.work_dir.clone()),
         );
-        let builder = RemoteScript::builder(
-            self.sync.workspace(),
-            self.work_dir.clone(),
-            with_compiler_cache(self.cargo.clone(), &self.build_env),
-        );
+        let mut command = with_compiler_cache(self.cargo.clone(), &self.build_env);
+        if let TargetPlan::Copy {
+            listing: ReportListing::Run { .. },
+            ..
+        } = target
+        {
+            let workspace = format!("{REMOTE_ROOT}/ws/{}", self.worktree.as_str());
+            command = record_cargo_run(
+                ShellWord::home_path(&workspace)
+                    .expect("a relative path under REMOTE_ROOT holds no NUL byte"),
+                &command,
+            );
+        }
+        let builder = RemoteScript::builder(self.sync.workspace(), self.work_dir.clone(), command);
         let builder = self
             .sync
             .apply_to(builder, &sync.plan, &sync.times, sync.outside.as_ref());
@@ -791,28 +936,41 @@ impl CargoCommand {
             .progress_width(self.progress)
             .cargo_build_env(self.build_env.clone())
             .after_command(remote_housekeeping().floor_step());
-        let (marker, synced_through, manifest) = match target {
+        let (marker, synced_through, manifest, listing) = match target {
             TargetPlan::Sync {
                 marker,
                 synced_through,
                 manifest,
-            } => (marker, *synced_through, *manifest),
+            } => (marker, *synced_through, *manifest, ReportListing::Units),
+            TargetPlan::Copy {
+                marker,
+                synced_through,
+                listing,
+            } => (marker, *synced_through, ManifestScope::None, *listing),
             TargetPlan::Track {
                 marker,
                 synced_through,
-            } => (marker, *synced_through, ManifestScope::None),
+            } => (
+                marker,
+                *synced_through,
+                ManifestScope::None,
+                ReportListing::Folders,
+            ),
             TargetPlan::StaysRemote => return builder.build(),
         };
         builder
-            .target_report(TargetReportStep::new(
-                marker.clone(),
-                ShellWord::home_path(&self.remote_tree)
-                    .expect("a relative path under REMOTE_ROOT holds no NUL byte"),
-                sync.call,
-                synced_through,
-                self.target_args.clone(),
-                manifest,
-            ))
+            .target_report(
+                TargetReportStep::new(
+                    marker.clone(),
+                    ShellWord::home_path(&self.remote_tree)
+                        .expect("a relative path under REMOTE_ROOT holds no NUL byte"),
+                    sync.call,
+                    synced_through,
+                    self.target_args.clone(),
+                    manifest,
+                )
+                .listing(listing),
+            )
             .build()
     }
 }

@@ -6,31 +6,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use offload_core::{ConfigFile, ConfigSettings, config_settings};
+use offload_core::{ConfigFile, ConfigSettings, config_runs_elsewhere, config_settings};
 
 /// The settings that the host needs from the configuration files that Cargo
 /// reads in `current_dir`: those of each folder above it, then the one of
 /// `cargo_home`. A file that does not exist or cannot be read is left out,
 /// as local Cargo reports it.
 pub fn discover(current_dir: &Path, cargo_home: &Path, worktree: &Path) -> ConfigSettings {
-    let mut folders: Vec<PathBuf> = current_dir
-        .ancestors()
-        .map(|folder| folder.join(".cargo"))
-        .collect();
-    if !folders.iter().any(|folder| folder == cargo_home) {
-        folders.push(cargo_home.to_path_buf());
-    }
-    let files: Vec<(PathBuf, String)> = folders
-        .into_iter()
-        .filter_map(|folder| {
-            // Cargo takes `config` when both exist.
-            ["config", "config.toml"].into_iter().find_map(|name| {
-                let path = folder.join(name);
-                let text = fs::read_to_string(&path).ok()?;
-                Some((path, text))
-            })
-        })
-        .collect();
+    let files = read_files(current_dir, cargo_home);
     let files: Vec<ConfigFile<'_>> = files
         .iter()
         .map(|(path, text)| ConfigFile {
@@ -41,6 +24,38 @@ pub fn discover(current_dir: &Path, cargo_home: &Path, worktree: &Path) -> Confi
         })
         .collect();
     config_settings(&files)
+}
+
+/// Whether a configuration file that Cargo reads in `current_dir` names a
+/// runner or a build target, so `cargo run` starts a program in a way of
+/// its own (D-070).
+pub fn runs_elsewhere(current_dir: &Path, cargo_home: &Path) -> bool {
+    read_files(current_dir, cargo_home)
+        .iter()
+        .any(|(_, text)| config_runs_elsewhere(text))
+}
+
+/// The configuration files that Cargo reads in `current_dir`, with their
+/// text.
+fn read_files(current_dir: &Path, cargo_home: &Path) -> Vec<(PathBuf, String)> {
+    let mut folders: Vec<PathBuf> = current_dir
+        .ancestors()
+        .map(|folder| folder.join(".cargo"))
+        .collect();
+    if !folders.iter().any(|folder| folder == cargo_home) {
+        folders.push(cargo_home.to_path_buf());
+    }
+    folders
+        .into_iter()
+        .filter_map(|folder| {
+            // Cargo takes `config` when both exist.
+            ["config", "config.toml"].into_iter().find_map(|name| {
+                let path = folder.join(name);
+                let text = fs::read_to_string(&path).ok()?;
+                Some((path, text))
+            })
+        })
+        .collect()
 }
 
 /// `vars` without the linkers that the host does not have, and one warning

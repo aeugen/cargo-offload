@@ -380,6 +380,8 @@ fi
             system: local_system,
             target_creation: TargetCreation::Plain,
             build_env: CargoBuildEnv::default(),
+            strip_programs: true,
+            runner_env: false,
             flake: None,
             cargo: self.path("lcargo").into_os_string(),
         };
@@ -1289,7 +1291,13 @@ fn a_lightweight_test_tracks_units_for_a_later_full_sync() {
     println!("step: a warm build downloads the unit with its original call time");
     fixture.control("units", "");
     let warm_before = SystemTime::now();
-    assert_eq!(fixture.run(&fixture.user(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.user(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     let warm_after = SystemTime::now();
     let synced = mtime(&fingerprint(&fixture.local_target(), TEST_UNIT));
     assert_eq!(output_of(&fixture.local_target(), TEST_UNIT), "test-v1\n");
@@ -1370,7 +1378,13 @@ fn a_unit_outside_the_command_keeps_its_local_state() {
 
     println!("step: `build` writes only the library");
     fixture.control("units", &format!("{LIB_UNIT} lib-v2"));
-    assert_eq!(fixture.run(&fixture.app(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.app(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     let edit = mtime(&source);
     assert_eq!(mtime(&fingerprint(&target, TEST_UNIT)), t1);
     assert!(
@@ -1388,7 +1402,13 @@ fn a_unit_outside_the_command_keeps_its_local_state() {
     fs::remove_dir_all(&target).expect("clean");
     set_mtime(&source, UNIX_EPOCH + Duration::from_secs(631_152_000));
     fixture.control("units", "");
-    assert_eq!(fixture.run(&fixture.app(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.app(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     let remote_target = fixture.remote_src().join("target");
     for unit in [TEST_UNIT, LIB_UNIT] {
         let local = mtime(&fingerprint(&target, unit));
@@ -1415,7 +1435,13 @@ fn a_managed_target_link_of_the_remote_work_tree_becomes_a_plain_folder() {
         fs::create_dir_all(fixture.remote_src()).expect("remote work tree");
         symlink(&managed, &link).expect("link");
 
-        assert_eq!(fixture.run(&fixture.app(), &["build"]).0.expect("call"), 0);
+        assert_eq!(
+            fixture
+                .run(&fixture.app(), &["build", "--sync-target"])
+                .0
+                .expect("call"),
+            0
+        );
 
         let metadata = fs::symlink_metadata(&link).expect("target folder");
         assert!(metadata.is_dir(), "a plain folder, not a link");
@@ -1459,7 +1485,7 @@ fn a_failed_sync_has_its_own_exit_code_and_a_lost_connection_skips_the_sync() {
     println!("step: Cargo fails, then the copy fails");
     fixture.control("exit", "101");
     fixture.control("transfer-fail", "");
-    let (result, output) = fixture.run(&fixture.user(), &["build"]);
+    let (result, output) = fixture.run(&fixture.user(), &["build", "--sync-target"]);
     let error = result.expect_err("the sync fails");
     assert!(
         matches!(error, CargoError::TargetSync(TargetSyncError::Rsync(_))),
@@ -1471,7 +1497,7 @@ fn a_failed_sync_has_its_own_exit_code_and_a_lost_connection_skips_the_sync() {
     println!("step: the connection breaks");
     fs::remove_file(fixture.path("ctl/transfer-fail")).expect("remove control");
     fixture.control("exit", "255");
-    let (result, _) = fixture.run(&fixture.user(), &["build"]);
+    let (result, _) = fixture.run(&fixture.user(), &["build", "--sync-target"]);
     assert!(matches!(result, Err(CargoError::Connection)), "{result:?}");
     assert!(
         !fixture.local_target().join(LIB_UNIT).exists(),
@@ -1490,14 +1516,20 @@ fn a_unit_of_an_interrupted_call_gets_the_time_of_that_call() {
 
     println!("step: a synced call builds the library");
     fixture.control("units", &format!("{LIB_UNIT} lib-v1"));
-    assert_eq!(fixture.run(&fixture.user(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.user(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     let first = fixture.marker_names();
     assert_eq!(first.len(), 1);
 
     println!("step: the connection breaks after Cargo rebuilt the library");
     fixture.control("units", &format!("{LIB_UNIT} lib-v2"));
     fixture.control("exit", "255");
-    let (result, _) = fixture.run(&fixture.user(), &["build"]);
+    let (result, _) = fixture.run(&fixture.user(), &["build", "--sync-target"]);
     assert!(matches!(result, Err(CargoError::Connection)), "{result:?}");
     assert_eq!(output_of(&target, LIB_UNIT), "lib-v1\n");
     let interrupted = fixture.marker_names();
@@ -1511,7 +1543,13 @@ fn a_unit_of_an_interrupted_call_gets_the_time_of_that_call() {
     println!("step: a call that builds nothing");
     fixture.control("units", "");
     fixture.control("exit", "0");
-    assert_eq!(fixture.run(&fixture.user(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.user(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     assert_eq!(output_of(&target, LIB_UNIT), "lib-v2\n");
     let call = interrupted[0].parse::<u64>().expect("a call time");
     assert_eq!(
@@ -1524,7 +1562,13 @@ fn a_unit_of_an_interrupted_call_gets_the_time_of_that_call() {
     assert_eq!(markers[0], interrupted[0]);
 
     println!("step: the next call prunes the markers of the finished sync");
-    assert_eq!(fixture.run(&fixture.user(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.user(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     let after = fixture.marker_names();
     assert_eq!(after.len(), 1);
     assert!(!markers.contains(&after[0]));
@@ -1564,14 +1608,26 @@ fn the_target_folder_of_a_subfolder_workspace_syncs_and_stays_out_of_the_snapsho
     fixture.control("target-dir", "target");
     fixture.control("units", &format!("{LIB_UNIT} lib-v1"));
 
-    assert_eq!(fixture.run(&fixture.app(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.app(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     let local = fixture.app().join("target");
     assert_eq!(output_of(&local, LIB_UNIT), "lib-v1\n");
     assert!(!fixture.local_target().exists());
 
     println!("step: the next call leaves the synced folder out of its snapshot");
     write(&fixture.app().join("lib.rs"), "fn edited() {}\n");
-    assert_eq!(fixture.run(&fixture.app(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.app(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     let files = confirmed_files(&fixture);
     assert!(files.contains("crates/app/lib.rs\n"), "{files}");
     assert!(!files.contains("crates/app/target"), "{files}");
@@ -1587,7 +1643,13 @@ fn the_target_folder_comes_from_cargo_metadata() {
 
     println!("step: CARGO_TARGET_DIR in the worktree");
     fixture.control("target-dir", "build/out");
-    assert_eq!(fixture.run(&fixture.user(), &["build"]).0.expect("call"), 0);
+    assert_eq!(
+        fixture
+            .run(&fixture.user(), &["build", "--sync-target"])
+            .0
+            .expect("call"),
+        0
+    );
     assert_eq!(
         output_of(&fixture.user().join("build/out"), LIB_UNIT),
         "lib-v1\n"
@@ -1597,7 +1659,7 @@ fn the_target_folder_comes_from_cargo_metadata() {
     let outside = fixture.path("elsewhere");
     fixture.control("target-dir", path_str(&outside));
     fixture.control("exit", "101");
-    let (result, output) = fixture.run(&fixture.user(), &["build"]);
+    let (result, output) = fixture.run(&fixture.user(), &["build", "--sync-target"]);
     assert_eq!(result.expect("call"), 101);
     assert_eq!(output, "ran build\n");
     assert!(outside.join(LIB_UNIT).is_dir(), "Cargo built there");
@@ -1606,7 +1668,7 @@ fn the_target_folder_comes_from_cargo_metadata() {
     println!("step: Cargo and `cargo metadata` fail with the same error");
     fixture.control("metadata-fail", "");
     fixture.control("cargo-fail", "error: could not find `Cargo.toml`");
-    let (result, _) = fixture.run(&fixture.user(), &["build"]);
+    let (result, _) = fixture.run(&fixture.user(), &["build", "--sync-target"]);
     let error = result.expect_err("the sync fails");
     assert!(
         matches!(
@@ -1632,7 +1694,7 @@ fn the_target_folder_comes_from_cargo_metadata() {
     ] {
         println!("step: {step}");
         fixture.control("exit", cargo_code);
-        let (result, _) = fixture.run(&fixture.user(), &["build"]);
+        let (result, _) = fixture.run(&fixture.user(), &["build", "--sync-target"]);
         let error = result.expect_err("the sync fails");
         assert!(
             matches!(
@@ -1657,7 +1719,10 @@ fn the_target_folder_follows_the_arguments_of_the_command() {
     // with `--target-dir`; a call of `cargo metadata` would fail.
     fixture.control("target-dir", "../out");
     fixture.control("metadata-fail", "");
-    let (result, _) = fixture.run(&fixture.app(), &["build", "--target-dir", "../out"]);
+    let (result, _) = fixture.run(
+        &fixture.app(),
+        &["build", "--sync-target", "--target-dir", "../out"],
+    );
     assert_eq!(result.expect("call"), 0);
     let local = fixture.user().join("crates/out");
     assert_eq!(output_of(&local, LIB_UNIT), "lib-v1\n");
@@ -1668,6 +1733,7 @@ fn the_target_folder_follows_the_arguments_of_the_command() {
     fs::remove_file(fixture.path("ctl/metadata-fail")).expect("remove control");
     let args = [
         "build",
+        "--sync-target",
         "--config",
         "a=1",
         "-Zx",
@@ -1704,7 +1770,7 @@ fn a_call_publishes_its_state_and_finishes_its_file() {
     };
     let publisher = Publisher::in_dir(&dashboard, process, info);
     let command = fixture
-        .command(&fixture.user(), &["build"])
+        .command(&fixture.user(), &["build", "--sync-target"])
         .expect("command");
 
     let (result, output) = fixture.run_published(&command, &publisher);
@@ -1725,3 +1791,6 @@ fn a_call_publishes_its_state_and_finishes_its_file() {
         call.output
     );
 }
+
+#[path = "programs_tests.rs"]
+mod programs;

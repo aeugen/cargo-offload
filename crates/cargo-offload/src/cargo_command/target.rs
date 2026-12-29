@@ -17,11 +17,11 @@ use std::{
 };
 
 use offload_core::{
-    BuildScriptEnv, CallTime, CargoBuildEnv, CargoTarget, CopySet, EnvDifference,
+    BuildScriptEnv, CallTime, CargoBuildEnv, CargoTarget, CopySet, DocFolder, EnvDifference,
     FingerprintJsonError, HASHED_OUTPUT_FOLDERS, ManifestScope, ProfileDir, RemoteRsync,
     RepositoryKey, TargetReport, TargetReportError, TargetUnit, WorktreeKey, WrittenUnit,
     dashboard::{RsyncProgress, RsyncRecord},
-    output_name_hashes,
+    output_name_hashes, program_rules,
 };
 use rustix::{
     fs::{FlockOperation, flock},
@@ -399,40 +399,24 @@ pub fn sync_target(
     transfer: impl FnOnce(&str) -> TargetTransfer,
     mut on_event: impl FnMut(SyncEvent<'_>),
 ) -> Result<TargetSync, TargetSyncError> {
-    validate_target_metadata(report)?;
-    let folder = match report.target() {
-        CargoTarget::Worktree(folder) => folder,
-        CargoTarget::Outside(path) => {
+    let opened = open_target(report, local, transfer, &mut on_event)?;
+    let OpenTarget {
+        folder,
+        dir,
+        transfer,
+        locks,
+    } = match opened {
+        Opened::Outside(path) => {
             local.record_synced(call)?;
-            return Ok(TargetSync::Outside(local.worktree.join(path)));
+            return Ok(TargetSync::Outside(path));
         }
-        CargoTarget::Unknown(_) | CargoTarget::Repeated => {
-            debug_assert!(false, "target metadata was validated above");
-            unreachable!("target metadata was validated above");
+        Opened::Empty => {
+            local.record_synced(call)?;
+            return Ok(TargetSync::Copied);
         }
+        Opened::Ready(open) => *open,
     };
     let profiles = report.profiles();
-    if report.rsync() == RemoteRsync::Missing || profiles.is_empty() {
-        local.record_folder(folder)?;
-        if report.rsync() == RemoteRsync::Missing {
-            return Err(TargetSyncError::RemoteRsyncMissing);
-        }
-        local.record_synced(call)?;
-        return Ok(TargetSync::Copied);
-    }
-
-    // Outside, profile-free, and remote-rsync-error returns run no local
-    // target sync, so D-058 probes rsync only on this copying path. Probe
-    // once, before recording the folder or doing any other local work.
-    let transfer = transfer(folder);
-    check_rsync_version(&transfer.rsync)?;
-    local.record_folder(folder)?;
-
-    let dir = local.worktree.join(folder);
-    local.ensure(&dir)?;
-    let locks = ProfileLocks::acquire(&dir, profiles, |lock| {
-        on_event(SyncEvent::LockWait(lock));
-    })?;
     // A skipped unit is excluded like a kept one, also when it does not
     // exist locally, so no step copies it or sets its time.
     let mut kept = kept_units(&dir, profiles, report.written())?;
@@ -470,6 +454,109 @@ pub fn sync_target(
     }
     drop(locks);
     Ok(TargetSync::Copied)
+}
+
+/// What a copy without units takes (D-070).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Copying {
+    /// The staged programs that the report names.
+    Programs,
+    /// `doc/` of the target folder.
+    Docs,
+}
+
+/// Copies the staged programs, or `doc/`, into the local target folder,
+/// under the Cargo locks of its profile folders. No unit comes back and no
+/// time changes, so the local fingerprints stay as true as they were, and
+/// the sync is not recorded as finished: a later full sync still gives each
+/// unit the time of its call (D-039, D-070).
+pub(super) fn copy_target(
+    report: &TargetReport,
+    local: &LocalTarget,
+    copying: Copying,
+    transfer: impl FnOnce(&str) -> TargetTransfer,
+    mut on_event: impl FnMut(SyncEvent<'_>),
+) -> Result<TargetSync, TargetSyncError> {
+    if !report.stage_errors().is_empty() {
+        return Err(TargetSyncError::Stage(report.stage_errors().to_vec()));
+    }
+    let open = match open_target(report, local, transfer, &mut on_event)? {
+        Opened::Outside(path) => return Ok(TargetSync::Outside(path)),
+        Opened::Empty => return Ok(TargetSync::Copied),
+        Opened::Ready(open) => open,
+    };
+    let rules = match copying {
+        Copying::Programs if report.programs().is_empty() => return Ok(TargetSync::Copied),
+        Copying::Programs => program_rules(report.programs()),
+        Copying::Docs => CopySet::new(&[], &[], DocFolder::Sync).rules(),
+    };
+    copy(open.transfer, &open.dir, &rules, |done| {
+        on_event(SyncEvent::Transferred(done));
+    })?;
+    drop(open.locks);
+    Ok(TargetSync::Copied)
+}
+
+/// The local target folder of one copy, ready for rsync.
+struct OpenTarget<'a> {
+    /// The folder relative to the worktree, and its path.
+    folder: &'a str,
+    dir: PathBuf,
+    transfer: TargetTransfer,
+    locks: ProfileLocks,
+}
+
+enum Opened<'a> {
+    /// The target folder lies outside the worktree, at this path.
+    Outside(PathBuf),
+    /// The remote target has no profile folder, so nothing is to copy.
+    Empty,
+    Ready(Box<OpenTarget<'a>>),
+}
+
+/// The checks and the local setup that every copy starts with.
+fn open_target<'a>(
+    report: &'a TargetReport,
+    local: &LocalTarget,
+    transfer: impl FnOnce(&str) -> TargetTransfer,
+    on_event: &mut impl FnMut(SyncEvent<'_>),
+) -> Result<Opened<'a>, TargetSyncError> {
+    validate_target_metadata(report)?;
+    let folder = match report.target() {
+        CargoTarget::Worktree(folder) => folder,
+        CargoTarget::Outside(path) => return Ok(Opened::Outside(local.worktree.join(path))),
+        CargoTarget::Unknown(_) | CargoTarget::Repeated => {
+            debug_assert!(false, "target metadata was validated above");
+            unreachable!("target metadata was validated above");
+        }
+    };
+    let profiles = report.profiles();
+    if report.rsync() == RemoteRsync::Missing || profiles.is_empty() {
+        local.record_folder(folder)?;
+        if report.rsync() == RemoteRsync::Missing {
+            return Err(TargetSyncError::RemoteRsyncMissing);
+        }
+        return Ok(Opened::Empty);
+    }
+
+    // Outside, profile-free, and remote-rsync-error returns run no local
+    // target sync, so D-058 probes rsync only on this copying path. Probe
+    // once, before recording the folder or doing any other local work.
+    let transfer = transfer(folder);
+    check_rsync_version(&transfer.rsync)?;
+    local.record_folder(folder)?;
+
+    let dir = local.worktree.join(folder);
+    local.ensure(&dir)?;
+    let locks = ProfileLocks::acquire(&dir, profiles, |lock| {
+        on_event(SyncEvent::LockWait(lock));
+    })?;
+    Ok(Opened::Ready(Box::new(OpenTarget {
+        folder,
+        dir,
+        transfer,
+        locks,
+    })))
 }
 
 /// Checks the local rsync once for this target sync (D-058), using the
@@ -834,6 +921,10 @@ pub enum TargetSyncError {
     RepeatedMetadata,
     /// The remote host has no rsync.
     RemoteRsyncMissing,
+    /// The remote host could not copy these programs for the transfer.
+    Stage(Vec<String>),
+    /// `cargo run` succeeded on the host, but its report names no program.
+    NoProgram,
     /// A file system step failed.
     Io {
         action: &'static str,
@@ -894,6 +985,12 @@ impl Display for TargetSyncError {
             Self::RemoteRsyncMissing => {
                 f.write_str("the remote host has no rsync; install rsync on the remote host")
             }
+            Self::Stage(programs) => write!(
+                f,
+                "the remote host could not copy {} for the transfer",
+                programs.join(", ")
+            ),
+            Self::NoProgram => f.write_str("the remote host did not record the program to run"),
             Self::Io { action, path, .. } => write!(f, "cannot {action} at {}", path.display()),
             Self::Lock { path, .. } => write!(f, "cannot lock {}", path.display()),
             Self::MbxSpawn(_) => f.write_str("cannot run `mbx adopt`"),
@@ -945,6 +1042,8 @@ impl Error for TargetSyncError {
             | Self::Metadata(_)
             | Self::RepeatedMetadata
             | Self::RemoteRsyncMissing
+            | Self::Stage(_)
+            | Self::NoProgram
             | Self::MbxAdopt(_)
             | Self::RsyncVersionFailed(_)
             | Self::RsyncVersionUnparseable(_)

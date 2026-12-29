@@ -978,3 +978,26 @@ fn skipped_test_units_stay_as_they_are_and_the_sync_is_not_recorded() {
     assert_eq!(modified(&built), at(3_000));
     assert_eq!(fixture.local.synced_through().expect("record"), None);
 }
+
+/// D-070: a program that the host could not copy fails the sync before
+/// anything local changes.
+#[test]
+fn a_program_that_the_host_could_not_stage_fails_the_copy() {
+    let fixture = Fixture::new();
+    let text = "rsync yes\ntarget target\nprofile debug\nstage-error debug/app\nend\n";
+    let report = TargetReport::parse(text.as_bytes()).expect("report");
+
+    let error = copy_target(
+        &report,
+        &fixture.local,
+        Copying::Programs,
+        |_| fixture.transfer(),
+        |_| {},
+    )
+    .expect_err("the copy fails");
+
+    assert!(
+        matches!(&error, TargetSyncError::Stage(programs) if programs == &["debug/app"]),
+        "{error:?}"
+    );
+}

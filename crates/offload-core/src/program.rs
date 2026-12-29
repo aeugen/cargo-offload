@@ -5,7 +5,7 @@
 //! A program that the remote host linked against a dynamic loader that
 //! this machine does not have cannot start here, for example a program of
 //! a plain-mode host on a NixOS client. The client checks the interpreter
-//! before the local `cargo run`, so it can name the cause. The caller reads
+//! before it starts the program, so it can name the cause. The caller reads
 //! the file; this module only interprets its bytes and paths.
 
 use std::path::{Component, Path};

@@ -225,3 +225,40 @@ fn the_check_passes_when_it_cannot_decide_or_needs_no_interpreter() {
     let no_cargo = Command::new(dir.path().join("no-cargo"));
     assert_eq!(check_interpreter(no_cargo), Ok(()));
 }
+
+#[test]
+fn a_target_or_a_runner_leaves_the_start_to_the_local_cargo() {
+    let temp = TempDir::new().expect("temp dir");
+    let needs = |words: &[&str]| {
+        LocalRun::split(&args(words))
+            .expect("run")
+            .needs_local_cargo(temp.path(), &temp.path().join("cargo-home"))
+    };
+    for words in [
+        &["run", "--target", "wasm32-wasip1"][..],
+        &["run", "--target=x86_64-unknown-linux-musl"],
+        &[
+            "run",
+            "--config",
+            "target.x86_64-unknown-linux-gnu.runner='env'",
+        ],
+        &["run", "--config=build.target='x'"],
+    ] {
+        assert!(needs(words), "{words:?}");
+    }
+    assert!(!needs(&["run", "--release", "--", "--target", "x"]));
+    for name in [
+        "CARGO_BUILD_TARGET",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+    ] {
+        assert!(names_another_way_to_run(name), "{name}");
+    }
+    assert!(!names_another_way_to_run("CARGO_TARGET_DIR"));
+    fs::create_dir(temp.path().join("cargo-home")).expect("folder");
+    fs::write(
+        temp.path().join("cargo-home/config.toml"),
+        "[build]\ntarget = \"wasm32-wasip1\"\n",
+    )
+    .expect("config");
+    assert!(needs(&["run"]));
+}
