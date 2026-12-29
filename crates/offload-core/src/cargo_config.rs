@@ -222,6 +222,36 @@ fn variable_part(name: &str) -> Option<String> {
         .then(|| name.to_ascii_uppercase().replace(['-', '.'], "_"))
 }
 
+/// Whether the configuration file `text` names a runner for a target or a
+/// build target, which decide how `cargo run` starts a program. A file that
+/// is not TOML names none; Cargo reports it.
+///
+/// ```
+/// use offload_core::config_runs_elsewhere;
+///
+/// assert!(config_runs_elsewhere("[target.'cfg(unix)']\nrunner = \"sudo\""));
+/// assert!(config_runs_elsewhere("[build]\ntarget = \"wasm32-wasip1\""));
+/// assert!(!config_runs_elsewhere("[target.x86_64-unknown-linux-gnu]\nlinker = \"clang\""));
+/// ```
+#[must_use]
+pub fn config_runs_elsewhere(text: &str) -> bool {
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return false;
+    };
+    let runner = table
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|targets| {
+            targets
+                .values()
+                .any(|target| target.get("runner").is_some())
+        });
+    runner
+        || table
+            .get("build")
+            .is_some_and(|build| build.get("target").is_some())
+}
+
 #[cfg(test)]
 #[path = "cargo_config_tests.rs"]
 mod tests;

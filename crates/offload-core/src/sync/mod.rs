@@ -12,6 +12,7 @@
 
 mod call_times;
 mod file_times;
+mod programs;
 mod steps;
 mod target_args;
 mod target_report;
@@ -20,6 +21,7 @@ mod tracked_env;
 
 pub use call_times::{CallMarker, CallTime, RemoteTime, WrittenUnit, unit_call_times};
 pub use file_times::{FileTimes, TimeScope, touch_stamp};
+pub use programs::{ReportListing, RunInfo, record_cargo_run};
 pub use steps::{CommitId, CommitIdError, ObjectFormat, OutsideTree, SourceSync, SyncPlan};
 pub use target_args::{
     CargoRoots, CargoRootsError, CheckLane, LaneCandidate, LaneEnv, MbxTargetSettings, TargetArgs,
@@ -34,5 +36,6 @@ pub(crate) use target_units::{
 };
 pub use target_units::{
     CopySet, DocFolder, HASHED_OUTPUT_FOLDERS, ProfileDir, TargetUnit, output_name_hashes,
+    program_rules,
 };
 pub use tracked_env::{BuildScriptEnv, EnvDifference, FingerprintJsonError};

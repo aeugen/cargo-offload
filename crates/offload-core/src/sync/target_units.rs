@@ -59,7 +59,7 @@ pub(crate) const CACHE_TAG: &str = "CACHEDIR.TAG";
 /// ASCII letters, digits, `.`, `_`, `-`, and `+`, not starting with `.`.
 /// Such a name is never `.` or `..`, holds no `/`, and is no rsync
 /// wildcard.
-fn is_name(part: &str) -> bool {
+pub(super) fn is_name(part: &str) -> bool {
     !part.is_empty()
         && !part.starts_with('.')
         && part
@@ -590,6 +590,32 @@ impl<'a> CopySet<'a> {
             None => path == CACHE_TAG,
         }
     }
+}
+
+/// The rsync filter rules of a copy of exactly the files `programs`, paths
+/// of names of Cargo (D-070).
+///
+/// ```
+/// use offload_core::program_rules;
+///
+/// let rules = program_rules(&["debug/examples/demo".to_owned()]);
+/// assert_eq!(rules, "+ /debug/\n+ /debug/examples/\n+ /debug/examples/demo\n- *\n");
+/// ```
+#[must_use]
+pub fn program_rules(programs: &[String]) -> String {
+    let folders: BTreeSet<&str> = programs
+        .iter()
+        .flat_map(|path| path.match_indices('/').map(|(end, _)| &path[..=end]))
+        .collect();
+    let mut rules = String::new();
+    for folder in folders {
+        push_rule(&mut rules, &format!("+ /{folder}"));
+    }
+    for program in programs {
+        push_rule(&mut rules, &format!("+ /{program}"));
+    }
+    push_rule(&mut rules, "- *");
+    rules
 }
 
 fn push_rule(rules: &mut String, rule: &str) {

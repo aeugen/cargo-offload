@@ -46,7 +46,7 @@ mod sync;
 mod transport;
 mod workspace_key;
 
-pub use cargo_config::{ConfigFile, ConfigSettings, config_settings};
+pub use cargo_config::{ConfigFile, ConfigSettings, config_runs_elsewhere, config_settings};
 pub use local_copy::{
     ContentHash, CopyDecision, FileStamp, IndexEntry, IndexError, ManifestFile, ManifestScope,
     SiblingSources, SourceFile, UnixNanos, WorktreeIndex,
@@ -63,9 +63,10 @@ pub use sync::{
     BuildScriptEnv, CallMarker, CallTime, CargoRoots, CargoRootsError, CargoTarget, CheckLane,
     CommitId, CommitIdError, CopySet, DocFolder, EnvDifference, FileTimes, FingerprintJsonError,
     HASHED_OUTPUT_FOLDERS, LaneCandidate, LaneEnv, MARKER_NONCE_LEN, MbxTargetSettings,
-    ObjectFormat, OutsideTree, ProfileDir, RemoteRsync, RemoteTime, ReportMarker, SourceSync,
-    SyncPlan, TargetArgs, TargetReport, TargetReportError, TargetReportStep, TargetUnit, TimeScope,
-    WrittenUnit, output_name_hashes, subcommand_at, touch_stamp, unit_call_times,
+    ObjectFormat, OutsideTree, ProfileDir, RemoteRsync, RemoteTime, ReportListing, ReportMarker,
+    RunInfo, SourceSync, SyncPlan, TargetArgs, TargetReport, TargetReportError, TargetReportStep,
+    TargetUnit, TimeScope, WrittenUnit, output_name_hashes, program_rules, record_cargo_run,
+    subcommand_at, touch_stamp, unit_call_times,
 };
 pub use transport::{
     AgentKeys, BOOTSTRAP_COMMAND, CargoBuildEnv, CargoBuildEnvError, ControlDir, ControlDirError,

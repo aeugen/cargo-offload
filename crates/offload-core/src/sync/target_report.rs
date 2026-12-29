@@ -6,15 +6,21 @@
 use std::{
     collections::HashSet,
     error::Error,
+    ffi::OsStr,
     fmt::{self, Display, Formatter},
+    os::unix::ffi::OsStrExt,
+    path::PathBuf,
     str,
 };
 
 use super::{
     call_times::{CallMarker, CallTime, RemoteTime, WrittenUnit, unit_call_times},
     file_times::touch_stamp,
+    programs::{ReportListing, RunInfo, push_listing, unhex},
     target_args::TargetArgs,
-    target_units::{DocFolder, ProfileDir, TargetUnit, push_report_units, push_settle_function},
+    target_units::{
+        DocFolder, ProfileDir, TargetUnit, is_name, push_report_units, push_settle_function,
+    },
 };
 use crate::{
     PathMethod, ScriptCommand, ShellWord,
@@ -73,6 +79,7 @@ pub struct TargetReportStep {
     synced_through: Option<CallTime>,
     args: TargetArgs,
     manifest: ManifestScope,
+    listing: ReportListing,
 }
 
 impl TargetReportStep {
@@ -99,7 +106,16 @@ impl TargetReportStep {
             synced_through,
             args,
             manifest,
+            listing: ReportListing::Units,
         }
+    }
+
+    /// The step with a report that lists `listing` instead of the units
+    /// (D-070). The units of the call still get their T on the host.
+    #[must_use]
+    pub const fn listing(mut self, listing: ReportListing) -> Self {
+        self.listing = listing;
+        self
     }
 
     pub(crate) const fn marker(&self) -> &ReportMarker {
@@ -260,9 +276,14 @@ impl TargetReportStep {
                 " \"$t\"; then printf '%s\\n' ",
                 &call,
                 " >>\"$ws/settled\"; fi\nfi\n",
-                REPORT_UNITS_HEAD,
             ],
         );
+        if self.listing != ReportListing::Units {
+            push_listing(text, self.listing);
+            text.push_str("echo end\n");
+            return;
+        }
+        text.push_str(REPORT_UNITS_HEAD);
         push_report_units(text);
         text.push_str("  done\n");
         push_manifest(text, self.manifest);
@@ -438,6 +459,12 @@ pub struct TargetReport {
     test_units: Vec<TargetUnit>,
     /// The written units that the copy leaves out.
     skipped: Vec<TargetUnit>,
+    /// The staged programs, relative to the target folder.
+    programs: Vec<String>,
+    strip_missing: bool,
+    strip_failed: Vec<String>,
+    stage_errors: Vec<String>,
+    run: Option<RunInfo>,
 }
 
 impl TargetReport {
@@ -473,6 +500,11 @@ impl TargetReport {
         let mut doc_units = Vec::new();
         let mut test_units = Vec::new();
         let mut manifest = Vec::new();
+        let mut programs = Vec::new();
+        let mut strip_missing = false;
+        let mut strip_failed = Vec::new();
+        let mut stage_errors = Vec::new();
+        let mut run = RunInfo::default();
 
         for line in lines {
             let invalid = || TargetReportError::line(line);
@@ -481,6 +513,10 @@ impl TargetReport {
                     return Err(invalid());
                 }
                 target = Some(CargoTarget::Repeated);
+                continue;
+            }
+            if line == "strip-missing" {
+                strip_missing = true;
                 continue;
             }
             let (kind, rest) = line.split_once(' ').ok_or_else(invalid)?;
@@ -544,6 +580,23 @@ impl TargetReport {
                     test_units.push(unit);
                 }
                 "file" => manifest.push(ManifestFile::parse(rest).ok_or_else(invalid)?),
+                "program" => programs.push(program_path(rest).ok_or_else(invalid)?),
+                "strip-failed" => strip_failed.push(rest.to_owned()),
+                "stage-error" => stage_errors.push(rest.to_owned()),
+                "run-program" => run.program = program_path(rest).ok_or_else(invalid)?,
+                "run-arg" => run.args.push(unhex(rest).ok_or_else(invalid)?),
+                "run-env" => {
+                    let mut name = unhex(rest).ok_or_else(invalid)?;
+                    let equals = name.iter().position(|&b| b == b'=').ok_or_else(invalid)?;
+                    let value = name.split_off(equals + 1);
+                    name.pop();
+                    run.env.push((name, value));
+                }
+                "run-library-path" => run.library_path_before = unhex(rest).ok_or_else(invalid)?,
+                "run-tree" => {
+                    let tree = unhex(rest).ok_or_else(invalid)?;
+                    run.tree = PathBuf::from(OsStr::from_bytes(&tree));
+                }
                 _ => return Err(invalid()),
             }
         }
@@ -568,6 +621,11 @@ impl TargetReport {
             manifest,
             test_units,
             skipped: Vec::new(),
+            programs,
+            strip_missing,
+            strip_failed,
+            stage_errors,
+            run: (!run.program.is_empty()).then_some(run),
         })
     }
 
@@ -607,6 +665,42 @@ impl TargetReport {
         });
     }
 
+    /// The staged programs and libraries, relative to the target folder
+    /// (D-070).
+    #[inline]
+    #[must_use]
+    pub fn programs(&self) -> &[String] {
+        &self.programs
+    }
+
+    /// Whether the host has no `strip`, so the programs are whole.
+    #[inline]
+    #[must_use]
+    pub const fn strip_missing(&self) -> bool {
+        self.strip_missing
+    }
+
+    /// The programs that `strip` refused, which are whole.
+    #[inline]
+    #[must_use]
+    pub fn strip_failed(&self) -> &[String] {
+        &self.strip_failed
+    }
+
+    /// The programs that the host could not stage.
+    #[inline]
+    #[must_use]
+    pub fn stage_errors(&self) -> &[String] {
+        &self.stage_errors
+    }
+
+    /// How `cargo run` would start the program, when it selected one.
+    #[inline]
+    #[must_use]
+    pub const fn run_info(&self) -> Option<&RunInfo> {
+        self.run.as_ref()
+    }
+
     /// The written units that the copy leaves out, sorted.
     #[inline]
     #[must_use]
@@ -638,6 +732,14 @@ impl TargetReport {
     pub fn manifest(&self) -> &[ManifestFile] {
         &self.manifest
     }
+}
+
+/// A file of a target that the client can copy by name: up to eight names
+/// that Cargo gives, so no `..`, no hidden file, and no rsync wildcard.
+fn program_path(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    ((2..=8).contains(&parts.len()) && parts.iter().all(|part| is_name(part)))
+        .then(|| path.to_owned())
 }
 
 /// A target report that the client cannot read.

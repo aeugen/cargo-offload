@@ -204,3 +204,29 @@ fn the_marker_holds_the_random_value_in_hexadecimal() {
         b"\x1ecargo-offload target 010000000000000000000000000000fe\n"
     );
 }
+
+/// D-070: the staged programs, and what the host could not do with them.
+#[test]
+fn a_report_names_the_staged_programs_and_their_problems() {
+    let report = TargetReport::parse(
+        b"rsync yes\ntarget target\nstrip-missing\nprofile debug\nprogram debug/app\n\
+          strip-failed debug/odd\nstage-error debug/full\nend\n",
+    )
+    .expect("report");
+    assert_eq!(report.programs(), ["debug/app"]);
+    assert!(report.strip_missing());
+    assert_eq!(report.strip_failed(), ["debug/odd"]);
+    assert_eq!(report.stage_errors(), ["debug/full"]);
+    assert_eq!(report.run_info(), None);
+
+    for path in [
+        "debug/../x",
+        "debug/*",
+        "debug/.hidden",
+        "/etc/passwd",
+        "app",
+    ] {
+        let text = format!("rsync yes\ntarget target\nprofile debug\nprogram {path}\nend\n");
+        assert!(TargetReport::parse(text.as_bytes()).is_err(), "{path}");
+    }
+}
